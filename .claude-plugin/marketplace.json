@@ -1,0 +1,16 @@
+{
+  "name": "session-remote",
+  "owner": {
+    "name": "Session Remote"
+  },
+  "metadata": {
+    "description": "Approve, follow and steer your coding-agent sessions from an Apple Watch."
+  },
+  "plugins": [
+    {
+      "name": "session-remote",
+      "source": "./plugin",
+      "description": "Sends finished and needs-approval alerts to the Session Remote watch app and lets you approve, deny or dictate from your wrist. Works with Claude Code; never reads or sends your login."
+    }
+  ]
+}

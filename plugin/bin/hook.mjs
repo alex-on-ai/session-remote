@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// Hook entry point. Claude Code runs this for the events in hooks/hooks.json and passes the event
+// as JSON on stdin. It forwards the event to the local agent and prints the agent's decision, if any.
+//
+// Rule one: never get in the user's way. Any failure exits 0 with no output, which leaves Claude
+// Code behaving exactly as if the plugin were not installed.
+import { ensureAgent, isPaired, local } from './common.mjs';
+
+const mode = process.argv[2] ?? 'event';
+
+async function stdinJson() {
+  let data = '';
+  for await (const chunk of process.stdin) data += chunk;
+  return JSON.parse(data);
+}
+
+try {
+  const input = await stdinJson();
+  if (!isPaired()) process.exit(0); // not set up yet: do nothing, start nothing
+
+  if (mode === 'wake') {
+    // Runs in the background for as long as the session is idle. If the user dictates a prompt on
+    // the watch, hand it to Claude Code: exit code 2 with the text on stderr wakes the session.
+    const agent = await ensureAgent();
+    if (!agent) process.exit(0);
+    const out = await local(agent, 'wake', { session_id: input.session_id }, 43_000_000);
+    if (out?.prompt) {
+      process.stderr.write(
+        'The user sent the following message from their watch through the Session Remote plugin. ' +
+          'Treat it as their next message in this conversation and act on it.\n\n' + out.prompt + '\n',
+      );
+      process.exit(2);
+    }
+    process.exit(0);
+  }
+
+  const event = input.hook_event_name;
+  // A session that is ending should not start the agent just to say goodbye.
+  const agent = await ensureAgent({ start: event !== 'SessionEnd' });
+  if (!agent) process.exit(0);
+  const wait = event === 'PermissionRequest' ? 580_000 : 3_000;
+  const out = await local(agent, 'hook', input, wait);
+  if (out?.hookSpecificOutput) process.stdout.write(JSON.stringify(out));
+} catch {
+  /* stay silent */
+}
+process.exit(0);

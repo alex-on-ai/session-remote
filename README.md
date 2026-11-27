@@ -10,7 +10,7 @@ claude plugin install session-remote --marketplace alex-on-ai/session-remote
 
 Then, inside a session, run `/session-remote:pair` and type the 8-digit code into the Session Remote app on your watch. Needs Node.js 20 or newer on the computer.
 
-**Status: early preview.** The watch app is in private testing and is not on the App Store yet, and the relay is not open for new computers, so pairing does not work for the public yet.
+**Status: early preview.** The plugin installs and connects, but the watch app is still in private testing and is not on the App Store yet, so there is nothing public to pair it with.
 
 ## What you get on the watch
 

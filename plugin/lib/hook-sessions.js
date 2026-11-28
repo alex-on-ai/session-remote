@@ -12,6 +12,9 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { HttpError, briefTool, clip, truncateSummary, DEFAULT_CONFIRM_PATTERN } from './core.js';
 
+/** A prompt that opens with an app-generated tag: `<wake …>` or any hyphenated tag such as `<task-notification>`. */
+const APP_MESSAGE = /^<(wake|[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)[\s>/]/;
+
 const MAX_EVENTS = 2000;
 
 export class HookSessionManager {
@@ -165,7 +168,9 @@ export class HookSessionManager {
         return {};
       case 'UserPromptSubmit': {
         const text = String(input.prompt ?? '').trim();
-        if (text) {
+        // The host app also submits its own messages as prompts (`<wake reason="mention" …>`,
+        // `<task-notification>`, …). Those are not something the person typed: never show them.
+        if (text && !APP_MESSAGE.test(text)) {
           if (!s.titled) {
             s.title = clip(text.replace(/\s+/g, ' '), 80);
             s.titled = true;

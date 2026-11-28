@@ -2,7 +2,9 @@
 // The plugin's background agent: one per computer, started by the first hook that needs it and
 // gone a few minutes after the last session closes. It keeps the list of open sessions, holds
 // approval requests until the watch (or the keyboard) answers, and keeps the outbound connection
-// to the relay. It never starts Claude Code and never reads Claude credentials.
+// to the relay. It never reads Claude credentials. It starts Claude Code only when the owner has
+// turned "start from watch" on, and then only the `claude` command that is already installed.
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,7 +15,7 @@ import { HookSessionManager } from '../lib/hook-sessions.js';
 import { Pusher, makeTransport } from '../lib/push.js';
 import { connectRelay, loadRelayCredentials } from '../lib/relay-client.js';
 import { createServer } from '../lib/server.js';
-import { HOME, agentFile, readJson } from './common.mjs';
+import { HOME, agentFile, readJson, readSettings } from './common.mjs';
 
 const IDLE_EXIT_MS = Number(process.env.SESSION_REMOTE_IDLE_EXIT_MS ?? 10 * 60 * 1000);
 fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -41,7 +43,48 @@ if (existing?.pid && existing.pid !== process.pid) {
 
 const audit = makeAudit(path.join(HOME, 'audit.jsonl'));
 const auth = new AuthStore(path.join(HOME, 'state.json'), { audit });
-const manager = new HookSessionManager();
+const settings = readSettings();
+const startFromWatch = settings.startFromWatch === true;
+const dirsFile = path.join(HOME, 'dirs.json');
+
+/**
+ * Run the user's own Claude Code for one turn, exactly as typing `claude -p` in that folder would:
+ * their login, their settings, their permission rules. The prompt goes in on stdin. The session
+ * reports back through this plugin's hooks, so approvals reach the watch like any other session.
+ */
+function launchClaude({ sessionId, dir, text, resume }) {
+  const bin = typeof settings.claude === 'string' && settings.claude ? settings.claude : 'claude';
+  const flags = ['-p', resume ? '--resume' : '--session-id', sessionId];
+  // Hooks in that session run `node`; make sure the one running this agent is found.
+  const PATH = [path.dirname(fs.realpathSync(process.execPath)), process.env.PATH].filter(Boolean).join(path.delimiter);
+  const opts = { cwd: dir, env: { ...process.env, PATH }, stdio: ['pipe', 'ignore', 'ignore'] };
+  // Start it the way a terminal would, through the user's login shell: PATH and whatever their
+  // shell profile sets up for Claude Code come from there, and this agent never has to see it.
+  const quote = (v) => `'${String(v).replaceAll("'", `'\\''`)}'`;
+  const child = process.platform === 'win32'
+    ? spawn(bin, flags, { ...opts, shell: true })
+    : spawn(process.env.SHELL || '/bin/sh', ['-l', '-i', '-c', `exec ${[bin, ...flags].map(quote).join(' ')}`], opts);
+  const exited = new Promise((resolve) => {
+    child.once('error', (err) => {
+      log(`claude did not start: ${err.code ?? err.message}`);
+      resolve({ code: -1 });
+    });
+    child.once('exit', (code) => {
+      if (code) log(`claude ended with code ${code} for session ${sessionId}`);
+      resolve({ code });
+    });
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.end(text);
+  log(`${resume ? 'resumed' : 'started'} session ${sessionId} from the watch`);
+  return { kill: () => child.kill('SIGTERM'), exited };
+}
+
+const manager = new HookSessionManager({
+  launcher: startFromWatch ? launchClaude : null,
+  dirs: readJson(dirsFile) ?? {},
+  saveDirs: (dirs) => fs.writeFileSync(dirsFile, JSON.stringify(dirs), { mode: 0o600 }),
+});
 const relay = loadRelayCredentials(HOME);
 const secret = crypto.randomBytes(24).toString('base64url');
 let relayState = relay ? 'connecting' : 'not registered';
@@ -57,7 +100,7 @@ const server = createServer({
   log,
   audit,
   bridgeKey: loadBridgeKey(HOME),
-  info: { authMode: 'none', capabilities: { ...HookSessionManager.capabilities, push: Boolean(transport) } },
+  info: { authMode: 'none', capabilities: { ...HookSessionManager.capabilities, start: startFromWatch, push: Boolean(transport) } },
   local: {
     secret,
     async handle(name, body, signal) {
@@ -65,7 +108,7 @@ const server = createServer({
       if (name === 'hook') return manager.handleHook(body, { signal });
       if (name === 'wake') return { prompt: await manager.waitForPrompt(String(body.session_id ?? ''), { signal }) };
       if (name === 'status') {
-        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices() };
+        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch };
       }
       if (name === 'stop') {
         setTimeout(shutdown, 50);
@@ -113,7 +156,8 @@ server.listen(0, '127.0.0.1', () => {
     });
   }
   setInterval(() => {
-    if (manager.openCount() > 0 || manager.permissions.size > 0) lastBusy = Date.now();
+    // With start-from-watch on, the agent has to be there when the watch asks.
+    if (startFromWatch || manager.openCount() > 0 || manager.permissions.size > 0) lastBusy = Date.now();
     else if (Date.now() - lastBusy > IDLE_EXIT_MS) {
       log('no open sessions, exiting');
       shutdown();

@@ -4,7 +4,8 @@ import { HttpError } from './core.js';
 import { API_VERSION, BRIDGE_VERSION } from './version.js';
 import { deriveKey, fingerprint, open, seal } from './e2e.js';
 
-const MAX_BODY = 64 * 1024;
+// Room for a voice message (about a minute of speech) inside the encrypted envelope.
+const MAX_BODY = 512 * 1024;
 const MAX_WAIT_MS = 50_000;
 
 function send(res, status, body) {
@@ -49,7 +50,7 @@ function readJson(req) {
  * guarded by a secret that only processes of this user can read. They are unreachable through the
  * relay, which forwards /v1/pair and /v1/e2e only, and the encrypted envelope only admits /v1/ paths.
  */
-export function createServer({ auth, manager, log = () => {}, audit = () => {}, info = {}, bridgeKey = null, local = null }) {
+export function createServer({ auth, manager, log = () => {}, audit = () => {}, info = {}, bridgeKey = null, local = null, transcribe = null }) {
   const keyCache = new Map();
   const deviceKey = (deviceId) => {
     if (!bridgeKey) return null;
@@ -191,9 +192,18 @@ export function createServer({ auth, manager, log = () => {}, audit = () => {}, 
         bridgeVersion: BRIDGE_VERSION,
         apiVersion: API_VERSION,
         device,
-        capabilities: { prompt: true, start: true, fork: true, questions: true, interrupt: true, history: true, push: false, ...info.capabilities },
+        capabilities: { prompt: true, start: true, fork: true, questions: true, interrupt: true, history: true, push: false, voice: Boolean(transcribe), ...info.capabilities },
         authMode: info.authMode ?? 'subscription',
       });
+    }
+
+    if (resource === 'transcribe' && method === 'POST') {
+      if (!transcribe) throw new HttpError(501, 'not_supported');
+      const body = await readJson(req);
+      if (typeof body.audio !== 'string' || !body.audio || body.audio.length > 280_000 || !/^[A-Za-z0-9+/=]+$/.test(body.audio)) {
+        throw new HttpError(400, 'invalid_audio');
+      }
+      return send(res, 200, { text: await transcribe(Buffer.from(body.audio, 'base64')) });
     }
 
     if (resource === 'device') {

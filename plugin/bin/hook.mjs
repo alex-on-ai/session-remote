@@ -19,6 +19,9 @@ try {
   if (!isPaired()) process.exit(0); // not set up yet: do nothing, start nothing
 
   if (mode === 'wake') {
+    // A one-shot run (`claude -p`, the Agent SDK) ends with its reply, so there is nobody to wake,
+    // and such a run waits for this hook before it starts. Leave at once.
+    if (/^sdk-/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '')) process.exit(0);
     // Runs in the background for as long as the session is idle. If the user dictates a prompt on
     // the watch, hand it to Claude Code: exit code 2 with the text on stderr wakes the session.
     const agent = await ensureAgent();

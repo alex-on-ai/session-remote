@@ -20,6 +20,10 @@ export function readJson(file) {
 
 export const agentFile = () => AGENT_FILE;
 
+/** Owner's choices: { startFromWatch?: boolean, claude?: string (path to the claude command) }. */
+export const settingsFile = () => path.join(HOME, 'settings.json');
+export const readSettings = () => readJson(settingsFile()) ?? {};
+
 /** Nothing leaves this computer until a watch has been paired. */
 export function isPaired() {
   return (readJson(path.join(HOME, 'state.json'))?.tokens ?? []).length > 0;
@@ -54,7 +58,7 @@ async function alive(agent) {
  * Environment for the background agent: an allowlist, so nothing a session happens to carry
  * (Claude login tokens, API keys, other secrets) is ever held by a process that talks to the network.
  */
-const AGENT_ENV = /^(SESSION_REMOTE_.*|HOME|USER|LOGNAME|PATH|TMPDIR|TEMP|TMP|LANG|LC_.*|TZ|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|HOMEDRIVE|HOMEPATH|HTTPS?_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
+const AGENT_ENV = /^(SESSION_REMOTE_.*|HOME|USER|LOGNAME|PATH|SHELL|TMPDIR|TEMP|TMP|LANG|LC_.*|TZ|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|HOMEDRIVE|HOMEPATH|HTTPS?_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
 export function agentEnv(env = process.env) {
   return Object.fromEntries(Object.entries(env).filter(([k]) => AGENT_ENV.test(k)));
 }

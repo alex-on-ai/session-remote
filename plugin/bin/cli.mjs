@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
 import fs from 'node:fs';
 import path from 'node:path';
 import { AuthStore } from '../lib/auth.js';
 import { makeAudit } from '../lib/audit.js';
 import { announceCode, loadRelayCredentials, registerWithRelay, saveRelayCredentials } from '../lib/relay-client.js';
-import { DEFAULT_RELAY, HOME, ensureAgent, local, readJson, agentFile } from './common.mjs';
+import { DEFAULT_RELAY, HOME, ensureAgent, isPaired, local, readJson, agentFile, readSettings, settingsFile } from './common.mjs';
 
 const [cmd = 'status', arg] = process.argv.slice(2);
 fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -48,6 +48,26 @@ try {
     console.log(`Relay: ${relay ? relay.url : 'not registered yet (run the pair command)'}`);
     console.log(`Background agent: ${status ? `running, relay ${status.relayState}, ${status.sessions} open session(s)` : 'not running (it starts with the next session once a watch is paired)'}`);
     console.log(devices.length ? `Paired devices: ${devices.map((d) => `${d.name} (${d.id})`).join(', ')}` : 'Paired devices: none');
+    console.log(`Start from watch: ${readSettings().startFromWatch === true ? 'on' : 'off'}`);
+  } else if (cmd === 'start-from-watch') {
+    const settings = readSettings();
+    if (arg === 'on' || arg === 'off') {
+      settings.startFromWatch = arg === 'on';
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    } else if (arg) {
+      throw new Error('use "on" or "off"');
+    }
+    if (settings.startFromWatch === true) {
+      console.log('Start from watch: on.');
+      console.log('A paired watch can start a session in any folder Claude Code was already used in on this computer.');
+      console.log('It runs your installed `claude` command for you, with your login, settings and permission rules;');
+      console.log('anything that needs approval is asked on the watch and refused if nobody answers.');
+      console.log('The background agent keeps running until you log out. Turn it off with: start-from-watch off');
+    } else {
+      console.log('Start from watch: off. The plugin never starts Claude Code.');
+    }
   } else if (cmd === 'devices') {
     for (const d of auth.listDevices()) console.log(`${d.id}  ${d.name}  paired ${new Date(d.createdAt).toISOString().slice(0, 10)}`);
   } else if (cmd === 'revoke') {
@@ -60,7 +80,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off]');
     process.exit(2);
   }
 } catch (err) {

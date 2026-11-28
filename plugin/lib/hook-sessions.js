@@ -1,6 +1,10 @@
 // Session backend for the plugin: it is fed by Claude Code hook events instead of driving the
-// Agent SDK. It never starts Claude Code and never sees credentials; it only knows about sessions
-// that are open on this computer and have the plugin loaded.
+// Agent SDK. It never sees credentials; it only knows about sessions that are open on this
+// computer and have the plugin loaded.
+//
+// By default it never starts Claude Code. When the owner turns "start from watch" on, the agent
+// passes a `launcher` that runs the user's own installed `claude` in a folder Claude Code was
+// already used in; such a session reports back through the same hooks as any other.
 //
 // It exposes the same surface as SessionManager, so the HTTP API, encryption, relay and push
 // code are shared with the SDK bridge.
@@ -11,13 +15,24 @@ import { HttpError, briefTool, clip, truncateSummary, DEFAULT_CONFIRM_PATTERN } 
 const MAX_EVENTS = 2000;
 
 export class HookSessionManager {
-  /** @param {{config?: object, now?: () => number}} [deps] */
-  constructor({ config = {}, now = Date.now } = {}) {
+  /**
+   * @param {{config?: object, now?: () => number, dirs?: Record<string, number>, saveDirs?: (d: Record<string, number>) => void,
+   *   launcher?: null | ((o: {sessionId: string, dir: string, text: string, resume: boolean}) => {kill: () => void, exited: Promise<{code: number|null}>})}} [deps]
+   */
+  constructor({ config = {}, now = Date.now, launcher = null, dirs = {}, saveDirs = () => {} } = {}) {
     this.now = now;
+    this.launcher = launcher;
+    this.saveDirs = saveDirs;
+    /** Folders Claude Code has been used in on this computer (dir -> last seen). The only places a session may be started. */
+    this.knownDirs = new Map(Object.entries(dirs ?? {}).filter(([d, t]) => path.isAbsolute(d) && Number.isFinite(t)));
+    /** Sessions started from the watch: session id -> the running process, or null between turns. */
+    this.owned = new Map();
     this.config = {
       /** Give up waiting for the watch shortly before Claude Code's own 10-minute hook limit. */
       permissionWaitMs: 9 * 60 * 1000,
       staleSessionMs: 12 * 60 * 60 * 1000,
+      maxKnownDirs: 30,
+      maxLaunched: 3,
       confirmPattern: DEFAULT_CONFIRM_PATTERN,
       ...config,
     };
@@ -87,8 +102,25 @@ export class HookSessionManager {
       this.runs.set(id, s);
       this.emit(id, 'status', { status: 'idle' });
     }
+    if (!s.dir && typeof input.cwd === 'string') s.dir = input.cwd;
     s.seenAt = this.now();
+    if (s.dir) this.#noteDir(s.dir);
     return s;
+  }
+
+  #noteDir(dir) {
+    if (!path.isAbsolute(dir)) return;
+    const fresh = !this.knownDirs.has(dir);
+    const before = this.knownDirs.get(dir) ?? 0;
+    this.knownDirs.set(dir, this.now());
+    if (!fresh && this.now() - before < 60_000) return; // do not rewrite the file on every hook
+    const keep = [...this.knownDirs].sort((a, b) => b[1] - a[1]).slice(0, this.config.maxKnownDirs);
+    this.knownDirs = new Map(keep);
+    try {
+      this.saveDirs(Object.fromEntries(keep));
+    } catch {
+      /* the list is a convenience */
+    }
   }
 
   #setStatus(s, status) {
@@ -117,6 +149,9 @@ export class HookSessionManager {
     const event = input?.hook_event_name;
     if (event === 'SessionEnd') {
       const id = String(input.session_id ?? '');
+      // A session started from the watch ends its process after every turn; it stays listed so the
+      // reply can be read and a follow-up can resume it.
+      if (this.owned.has(id)) return {};
       if (this.runs.delete(id)) {
         this.#dropPermissions(id, 'session closed');
         this.wakers.get(id)?.(null);
@@ -135,8 +170,11 @@ export class HookSessionManager {
             s.title = clip(text.replace(/\s+/g, ' '), 80);
             s.titled = true;
           }
-          this.#rollLast(s);
-          this.#remember(s, 'user', text);
+          // A prompt sent from the watch was recorded when it was sent.
+          if (s.messages.at(-1)?.role !== 'user' || s.messages.at(-1).text !== clip(text, 1500)) {
+            this.#rollLast(s);
+            this.#remember(s, 'user', text);
+          }
         }
         this.#setStatus(s, 'running');
         return {};
@@ -148,6 +186,7 @@ export class HookSessionManager {
       case 'Stop': {
         const full = String(input.last_assistant_message ?? '').trim();
         s.last = { summary: truncateSummary(full) || 'Finished.', full: clip(full, 6000), isError: false, at: this.now() };
+        s.replied = true;
         this.#dropPermissions(s.sessionId, 'turn ended');
         s.status = 'idle';
         this.emit(s.sessionId, 'reply', s.last);
@@ -258,29 +297,98 @@ export class HookSessionManager {
     if (!s) throw new HttpError(404, 'session_not_found');
     if (s.status !== 'idle') throw new HttpError(409, 'session_busy');
     const waker = this.wakers.get(id);
-    if (!waker) throw new HttpError(409, 'session_not_listening');
+    const resumable = Boolean(this.launcher) && this.owned.has(id);
+    if (!waker && !resumable) throw new HttpError(409, 'session_not_listening');
     const clean = text.trim().slice(0, 8000);
+    const closing = !waker && this.owned.get(id); // it has replied; its process is still on the way out
+    if (!waker && !closing) this.#checkRoom();
     this.#rollLast(s);
     this.#remember(s, 'user', clean);
     this.#setStatus(s, 'running');
-    waker(clean);
+    if (waker) waker(clean);
+    else if (closing) s.queued = clean;
+    else this.#launch(s, clean, true);
     return { sessionId: id };
   }
 
-  async start() {
-    throw new HttpError(501, 'not_supported');
+  // ---- sessions started from the watch (only with a launcher) ---------------
+
+  #checkRoom() {
+    const running = [...this.owned.values()].filter(Boolean).length;
+    if (running >= this.config.maxLaunched) throw new HttpError(429, 'too_many_running');
   }
 
-  async interrupt() {
-    throw new HttpError(501, 'not_supported');
+  #launch(s, text, resume) {
+    s.replied = false;
+    let proc;
+    try {
+      proc = this.launcher({ sessionId: s.sessionId, dir: s.dir, text, resume });
+    } catch {
+      proc = { kill() {}, exited: Promise.resolve({ code: -1 }) };
+    }
+    this.owned.set(s.sessionId, proc);
+    void proc.exited.then(({ code }) => {
+      if (this.owned.get(s.sessionId) !== proc) return;
+      this.owned.set(s.sessionId, null);
+      if (!this.runs.has(s.sessionId)) return;
+      this.#dropPermissions(s.sessionId, 'process ended');
+      if (s.queued && !proc.stopped) {
+        const next = s.queued;
+        s.queued = null;
+        return this.#launch(s, next, true);
+      }
+      s.queued = null;
+      if (!s.replied) {
+        const summary = proc.stopped
+          ? 'Stopped from the watch.'
+          : code === 0
+            ? 'Finished without a reply.'
+            : 'Claude Code could not run this. Check that the `claude` command works in a terminal on this computer.';
+        s.last = { summary, full: summary, isError: !proc.stopped && code !== 0, at: this.now() };
+        this.emit(s.sessionId, 'reply', s.last);
+      }
+      s.seenAt = this.now();
+      s.status = 'idle';
+      this.emit(s.sessionId, 'status', { status: 'idle' });
+    });
+  }
+
+  /** Start a session in a folder Claude Code was already used in. Off unless the owner enabled it. */
+  async start({ dir, prompt } = {}) {
+    if (!this.launcher) throw new HttpError(501, 'not_supported');
+    if (typeof prompt !== 'string' || !prompt.trim()) throw new HttpError(400, 'prompt_required');
+    if (typeof dir !== 'string' || !this.knownDirs.has(dir)) throw new HttpError(403, 'dir_not_allowed');
+    this.#checkRoom();
+    const text = prompt.trim().slice(0, 8000);
+    const sessionId = crypto.randomUUID();
+    const s = {
+      sessionId, dir, title: clip(text.replace(/\s+/g, ' '), 80), titled: true,
+      status: 'running', last: null, startedAt: this.now(), seenAt: this.now(), messages: [],
+    };
+    this.runs.set(sessionId, s);
+    this.#remember(s, 'user', text);
+    this.emit(sessionId, 'status', { status: 'running' });
+    this.#launch(s, text, false);
+    return { sessionId };
+  }
+
+  /** Stop the running turn of a session that was started from the watch. */
+  async interrupt(id) {
+    const proc = this.owned.get(id);
+    if (!proc) throw new HttpError(this.owned.has(id) ? 409 : 501, this.owned.has(id) ? 'not_running' : 'not_supported');
+    proc.stopped = true;
+    proc.kill();
+    return { ok: true };
   }
 
   // ---- listing ---------------------------------------------------------------
 
   #prune() {
     for (const [id, s] of this.runs) {
+      if (this.owned.get(id)) continue; // still running
       if (this.now() - s.seenAt > this.config.staleSessionMs) {
         this.runs.delete(id);
+        this.owned.delete(id);
         this.wakers.get(id)?.(null);
       }
     }
@@ -311,6 +419,12 @@ export class HookSessionManager {
       p.lastModified = Math.max(p.lastModified, s.lastModified);
       if (s.status !== 'idle') p.active += 1;
       byDir.set(s.dir, p);
+    }
+    // With start-from-watch on, every folder Claude Code was used in is offered for a new session.
+    if (this.launcher) {
+      for (const [dir, at] of this.knownDirs) {
+        if (!byDir.has(dir)) byDir.set(dir, { dir, name: path.basename(dir), sessions: 0, lastModified: at, active: 0 });
+      }
     }
     return [...byDir.values()].sort((a, b) => b.lastModified - a.lastModified);
   }

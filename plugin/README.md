@@ -19,12 +19,25 @@ Then, inside a session, run `/session-remote:pair` and type the 8-digit code int
 - Approve or deny from the wrist. The normal dialog on the computer stays usable the whole time; whichever answer comes first wins, and if the watch never answers nothing changes on the computer.
 - Dictate a message into an open, idle session.
 
-What it cannot do: start a new session, reopen a closed one, stop a running turn, or do anything while Claude Code is closed. If a session runs in auto mode it rarely asks for approval, so there is little to approve.
+What it cannot do unless you turn on "start from watch" (below): start a new session, reopen a closed one, or do anything while Claude Code is closed. It cannot stop a running turn. If a session runs in auto mode it rarely asks for approval, so there is little to approve.
+
+## Start from watch (optional, off by default)
+
+Run `/session-remote:start-from-watch on` and the watch gets a **+** button: pick a folder, say or type a request, and a session starts on the computer with no window open.
+
+- The plugin runs the `claude` command you already have, through your login shell, exactly as `claude -p` in a terminal would: your login, your settings, your permission rules. It does not read or pass on any login or key.
+- Only folders Claude Code was already used in on this computer (while the plugin was paired) are offered.
+- Anything your permission rules do not allow is asked on the watch and refused if nobody answers within about ten minutes.
+- The session ends its process after each reply. The reply stays on the watch, a follow-up continues the same session, and on the computer you can open it with `claude --resume`.
+- At most three watch-started sessions run at once.
+- While this is on, the background agent keeps running until you log out, instead of exiting when the last session closes. After a restart it comes back with your next Claude Code session.
+
+`/session-remote:start-from-watch off` turns it off again.
 
 ## How it works, and what it never does
 
 - It is a set of hooks plus a small background agent that the first session starts and that exits a few minutes after the last session closes. Nothing is installed outside the plugin and `~/.session-remote`.
-- It never reads, stores or sends your Claude login, API keys or tokens, and it never starts Claude Code or calls a model. Your session runs exactly as it would without the plugin.
+- It never reads, stores or sends your Claude login, API keys or tokens, and it never calls a model. It starts Claude Code only if you turn on "start from watch". Your sessions run exactly as they would without the plugin.
 - Until a watch is paired, the hooks do nothing and start nothing.
 - What leaves the computer after pairing: session titles (the first line of your prompt), folder names, the latest reply, and the command or file in an approval request. All of it is end-to-end encrypted between this computer and your watch; the relay in between forwards ciphertext. Push notifications contain no prompt or reply text.
 - Company-managed machines can block third-party plugin hooks; the plugin then stays silent.
@@ -38,7 +51,9 @@ Verified on Claude Code 2.1.212 in the terminal, through the public relay:
 - The approval hook and the local dialog run side by side; an answer from the watch closes the dialog ("Allowed by PermissionRequest hook").
 - A dictated message wakes an idle session, and "finished" carries the reply.
 - The watch app (simulator) paired with a plugin computer by code, dictated a prompt, approved the request and showed the reply.
+- Start from watch (Claude Code 2.1.332, macOS, zsh): a simulated watch started a session through the public relay, got the reply, and a follow-up resumed the same session.
+- One-shot runs (`claude -p`) are not held up by the plugin: its listening hook leaves at once there.
 
-Not verified: the desktop app and the VS Code extension, what Claude Code does when the hook reaches its timeout, many dictated messages in a row (Claude Code limits how often hooks may continue a turn), Windows, a physical watch.
+Not verified: an approval asked by a watch-started session, start from watch on Linux, Windows or other shells, the desktop app and the VS Code extension, what Claude Code does when the hook reaches its timeout, many dictated messages in a row (Claude Code limits how often hooks may continue a turn), Windows, a physical watch.
 
 A session only listens for dictated messages if a watch was already paired when it started, or after its next reply.

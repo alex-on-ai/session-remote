@@ -50,12 +50,21 @@ async function alive(agent) {
   }
 }
 
+/**
+ * Environment for the background agent: an allowlist, so nothing a session happens to carry
+ * (Claude login tokens, API keys, other secrets) is ever held by a process that talks to the network.
+ */
+const AGENT_ENV = /^(SESSION_REMOTE_.*|HOME|USER|LOGNAME|PATH|TMPDIR|TEMP|TMP|LANG|LC_.*|TZ|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|HOMEDRIVE|HOMEPATH|HTTPS?_PROXY|NO_PROXY|ALL_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
+export function agentEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([k]) => AGENT_ENV.test(k)));
+}
+
 /** Return the running agent's address, starting the agent if needed. Null if it will not start. */
 export async function ensureAgent({ start = true } = {}) {
   let agent = readJson(AGENT_FILE);
   if (await alive(agent)) return agent;
   if (!start) return null;
-  spawn(process.execPath, [path.join(here, 'agent.mjs')], { detached: true, stdio: 'ignore', env: process.env }).unref();
+  spawn(process.execPath, [path.join(here, 'agent.mjs')], { detached: true, stdio: 'ignore', env: agentEnv() }).unref();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));
     agent = readJson(AGENT_FILE);

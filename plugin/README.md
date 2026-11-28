@@ -34,6 +34,10 @@ Run `/session-remote:start-from-watch on` and the watch gets a **+** button: pic
 
 `/session-remote:start-from-watch off` turns it off again.
 
+## Alert text (optional, off by default)
+
+Alerts normally say only "Session finished" or "Approval needed", because alerts pass through the relay and Apple outside the end-to-end encryption. To see the session name and a short summary in the alert, run `/session-remote:alert-text on`. With it on, that text is readable by the relay and Apple. Turn it off with `/session-remote:alert-text off`.
+
 ## How it works, and what it never does
 
 - It is a set of hooks plus a small background agent that the first session starts and that exits a few minutes after the last session closes. Nothing is installed outside the plugin and `~/.session-remote`.

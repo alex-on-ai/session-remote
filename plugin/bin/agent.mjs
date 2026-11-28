@@ -45,6 +45,8 @@ const audit = makeAudit(path.join(HOME, 'audit.jsonl'));
 const auth = new AuthStore(path.join(HOME, 'state.json'), { audit });
 const settings = readSettings();
 const startFromWatch = settings.startFromWatch === true;
+// Off by default: alert text passes through the relay and Apple outside the end-to-end encryption.
+const alertText = settings.alertText === true;
 const dirsFile = path.join(HOME, 'dirs.json');
 
 /**
@@ -108,7 +110,7 @@ const server = createServer({
       if (name === 'hook') return manager.handleHook(body, { signal });
       if (name === 'wake') return { prompt: await manager.waitForPrompt(String(body.session_id ?? ''), { signal }) };
       if (name === 'status') {
-        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch };
+        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alertText };
       }
       if (name === 'stop') {
         setTimeout(shutdown, 50);
@@ -125,7 +127,7 @@ const pusher = new Pusher({
   transport,
   titleOf: (id) => manager.runs.get(id)?.title ?? 'Session',
   isActive: server.isDeviceActive,
-  redact: true,
+  redact: !alertText,
   log,
 });
 manager.subscribe((ev) => void pusher.onEvent(ev).catch(() => {}));

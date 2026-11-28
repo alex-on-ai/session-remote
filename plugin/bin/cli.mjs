@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off]
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,6 +49,24 @@ try {
     console.log(`Background agent: ${status ? `running, relay ${status.relayState}, ${status.sessions} open session(s)` : 'not running (it starts with the next session once a watch is paired)'}`);
     console.log(devices.length ? `Paired devices: ${devices.map((d) => `${d.name} (${d.id})`).join(', ')}` : 'Paired devices: none');
     console.log(`Start from watch: ${readSettings().startFromWatch === true ? 'on' : 'off'}`);
+    console.log(`Alert text: ${readSettings().alertText === true ? 'on' : 'off'}`);
+  } else if (cmd === 'alert-text') {
+    const settings = readSettings();
+    if (arg === 'on' || arg === 'off') {
+      settings.alertText = arg === 'on';
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    } else if (arg) {
+      throw new Error('use "on" or "off"');
+    }
+    if (settings.alertText === true) {
+      console.log('Alert text: on.');
+      console.log('Alerts on the watch show the session name and a short summary of the reply or request.');
+      console.log('That text passes through the relay and Apple outside the end-to-end encryption. Turn it off with: alert-text off');
+    } else {
+      console.log('Alert text: off. Alerts say only that a session finished or needs approval.');
+    }
   } else if (cmd === 'start-from-watch') {
     const settings = readSettings();
     if (arg === 'on' || arg === 'off') {
@@ -80,7 +98,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off]');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off]');
     process.exit(2);
   }
 } catch (err) {

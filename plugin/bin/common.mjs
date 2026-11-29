@@ -1,5 +1,5 @@
 // Shared by the hook client, the agent and the CLI.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,19 @@ export function readJson(file) {
 }
 
 export const agentFile = () => AGENT_FILE;
+
+/** This computer's own name: the one set in System Settings on a Mac, the host name elsewhere. */
+export function hostName() {
+  if (process.platform === 'darwin') {
+    try {
+      const name = execFileSync('/usr/sbin/scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 2000 }).trim();
+      if (name) return name;
+    } catch {
+      /* fall through */
+    }
+  }
+  return os.hostname();
+}
 
 /** Owner's choices: { startFromWatch?: boolean, claude?: string (path to the claude command) }. */
 export const settingsFile = () => path.join(HOME, 'settings.json');

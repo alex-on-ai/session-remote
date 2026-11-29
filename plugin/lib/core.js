@@ -64,3 +64,20 @@ export function briefTool(name, input = {}) {
   const json = JSON.stringify(input);
   return json === '{}' ? '' : clip(json, 300);
 }
+
+/** The owner's one-tap replies for the watch: short, unique, at most eight. Null when none are set. */
+export function cleanQuickReplies(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const v of list) {
+    const t = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out.length ? out.slice(0, 8) : null;
+}
+
+/** A computer's name as the watch shows it. */
+export function computerName(setting, hostname) {
+  const pick = typeof setting === 'string' && setting.trim() ? setting.trim() : String(hostname ?? '').replace(/\.(local|lan|home)$/i, '');
+  return pick.slice(0, 40) || 'Computer';
+}

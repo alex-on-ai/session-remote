@@ -193,6 +193,9 @@ export function createServer({ auth, manager, log = () => {}, audit = () => {}, 
         apiVersion: API_VERSION,
         device,
         capabilities: { prompt: true, start: true, fork: true, questions: true, interrupt: true, history: true, push: false, voice: Boolean(transcribe), ...info.capabilities },
+        // Shown on the watch: which computer this is, and the owner's one-tap replies.
+        ...(info.name ? { name: info.name } : {}),
+        ...(Array.isArray(info.quickReplies) ? { quickReplies: info.quickReplies } : {}),
         authMode: info.authMode ?? 'subscription',
       });
     }

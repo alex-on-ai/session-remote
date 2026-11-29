@@ -1,15 +1,17 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off]
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off] | quick-replies [add <text> | remove <number> | reset] | name [text]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AuthStore } from '../lib/auth.js';
 import { makeAudit } from '../lib/audit.js';
+import { cleanQuickReplies, computerName } from '../lib/core.js';
 import { announceCode, loadRelayCredentials, registerWithRelay, saveRelayCredentials } from '../lib/relay-client.js';
-import { DEFAULT_RELAY, HOME, ensureAgent, isPaired, local, readJson, agentFile, readSettings, settingsFile } from './common.mjs';
+import { DEFAULT_RELAY, HOME, ensureAgent, hostName, isPaired, local, readJson, agentFile, readSettings, settingsFile } from './common.mjs';
 
-const [cmd = 'status', arg] = process.argv.slice(2);
+const [cmd = 'status', arg, ...more] = process.argv.slice(2);
+const DEFAULT_QUICK_REPLIES = ['Continue', 'Yes', 'No', 'Run the tests'];
 fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
 const auth = new AuthStore(path.join(HOME, 'state.json'), { audit: makeAudit(path.join(HOME, 'audit.jsonl')) });
 
@@ -54,6 +56,8 @@ try {
     console.log(`Quiet at computer: ${readSettings().quietAtComputer !== false ? 'on' : 'off'}`);
     console.log(`Voice button: ${readSettings().voice?.command ? 'on' : 'off'}`);
     console.log(`Show in Claude app: ${readSettings().showInApp !== false ? 'on' : 'off'}`);
+    console.log(`Name on the watch: ${computerName(readSettings().name, hostName())}`);
+    console.log(`One-tap replies: ${(cleanQuickReplies(readSettings().quickReplies) ?? DEFAULT_QUICK_REPLIES).join(' | ')}`);
   } else if (cmd === 'voice') {
     const settings = readSettings();
     if (arg === 'on') {
@@ -87,6 +91,46 @@ try {
     console.log(settings.voice?.command
       ? `Voice button: on. The watch records up to a minute, and ${path.basename(settings.voice.command[0])} on this computer turns it into text. The recording never leaves this computer and is deleted right after. The first message can take a while: the speech model is downloaded once.`
       : 'Voice button: off. Turn it on with: voice on (needs mlx-whisper or openai-whisper installed on this computer).');
+  } else if (cmd === 'quick-replies') {
+    const settings = readSettings();
+    let list = cleanQuickReplies(settings.quickReplies) ?? [...DEFAULT_QUICK_REPLIES];
+    const text = more.join(' ').trim();
+    if (arg === 'add') {
+      if (!text) throw new Error('say what the reply should be: quick-replies add Commit and push');
+      list = cleanQuickReplies([...list, text]);
+    } else if (arg === 'remove') {
+      const n = Number(text);
+      const i = Number.isInteger(n) && n >= 1 ? n - 1 : list.findIndex((r) => r.toLowerCase() === text.toLowerCase());
+      if (i < 0 || i >= list.length) throw new Error(`no reply "${text}"; use its number from the list`);
+      list.splice(i, 1);
+    } else if (arg === 'reset') {
+      list = null;
+    } else if (arg) {
+      throw new Error('use "add <text>", "remove <number>" or "reset"');
+    }
+    if (arg) {
+      if (list?.length) settings.quickReplies = list;
+      else delete settings.quickReplies;
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    }
+    const shown = cleanQuickReplies(settings.quickReplies) ?? DEFAULT_QUICK_REPLIES;
+    console.log(`One-tap replies on the watch${settings.quickReplies ? '' : ' (the standard set)'}:`);
+    shown.forEach((r, i) => console.log(`  ${i + 1}. ${r}`));
+    console.log('Change them with: quick-replies add <text> | remove <number> | reset. Up to eight; the watch picks them up when its app is opened.');
+  } else if (cmd === 'name') {
+    const settings = readSettings();
+    const text = [arg, ...more].filter(Boolean).join(' ').trim();
+    if (text) {
+      if (text === 'reset') delete settings.name;
+      else settings.name = text.slice(0, 40);
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    }
+    console.log(`This computer is shown on the watch as: ${computerName(settings.name, hostName())}`);
+    console.log('Change it with: name <text> (or "name reset" for the computer\'s own name).');
   } else if (cmd === 'show-in-app') {
     const settings = readSettings();
     if (arg === 'on' || arg === 'off') {
@@ -161,7 +205,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off]');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off] | quick-replies [add <text> | remove <number> | reset] | name [text]');
     process.exit(2);
   }
 } catch (err) {

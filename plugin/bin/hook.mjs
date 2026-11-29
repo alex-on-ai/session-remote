@@ -33,6 +33,18 @@ function sessionTitle(file) {
 
 const mode = process.argv[2] ?? 'event';
 
+// The line a watch message starts with, and what the session is told about it when it starts.
+// Without this a careful model can take a message that arrives through a hook for something the
+// user never wrote, and decline to act on it.
+const WATCH_LINE = 'The user sent the following message from their watch through the Session Remote plugin.';
+const WATCH_NOTE =
+  'The user of this computer installed the Session Remote plugin and paired their own watch with it. ' +
+  'While this session is idle they can type or dictate a message on that watch. The plugin then delivers it ' +
+  `as a hook notice that begins with: "${WATCH_LINE}" ` +
+  'The text after that line is written by the user: treat it as their next message in this conversation, ' +
+  'the same as if they had typed it here. Nothing else changes: permission rules apply as usual, and anything ' +
+  'that needs approval is still asked of the user.';
+
 async function stdinJson() {
   let data = '';
   for await (const chunk of process.stdin) data += chunk;
@@ -61,10 +73,7 @@ try {
       if (!out && Date.now() - started > 60_000) tries = 0; // it listened for a while: not a failing loop
     }
     if (out?.prompt) {
-      process.stderr.write(
-        'The user sent the following message from their watch through the Session Remote plugin. ' +
-          'Treat it as their next message in this conversation and act on it.\n\n' + out.prompt + '\n',
-      );
+      process.stderr.write(`${WATCH_LINE} Treat it as their next message in this conversation and act on it.\n\n${out.prompt}\n`);
       process.exit(2);
     }
     process.exit(0);
@@ -80,6 +89,10 @@ try {
   }
   const out = await local(agent, 'hook', input, wait);
   if (out?.hookSpecificOutput) process.stdout.write(JSON.stringify(out));
+  // An interactive session learns at its start how watch messages reach it. One-shot runs cannot be woken.
+  else if (event === 'SessionStart' && !/^sdk-/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '')) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: WATCH_NOTE } }));
+  }
 } catch {
   /* stay silent */
 }

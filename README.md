@@ -42,6 +42,21 @@ On a Mac with the Claude desktop app, a session you start from the watch appears
 
 `/session-remote:voice on` adds a record button to the watch: tap, speak for up to a minute, tap again, and the text is sent as your message. The recording goes to your computer end to end encrypted, is turned into text there by a speech-to-text program you already have (`mlx-whisper` on an Apple silicon Mac, or `openai-whisper`; both need `ffmpeg`), and is deleted right after. Nothing is sent to a speech service. Without one of those programs the watch keeps its normal keyboard and dictation.
 
+## Several computers, one watch
+
+Install the plugin on each computer and pair each one with its own code (watch: Settings, Add computer). The watch shows every computer's sessions in one list, alerts for all of them, and names the computer next to each session. `/session-remote:name <text>` changes the name a computer has on the watch; by default it is the computer's own name.
+
+## One-tap replies
+
+Under each reply the watch offers one-tap answers: Continue, Yes, No, Run the tests. `/session-remote:quick-replies add <text>` adds your own (for example `Commit and push`), `remove <number>` drops one, `reset` brings back the standard set; up to eight. You can also add replies on the watch itself (Settings, One-tap replies). The first three are offered as buttons right on a "finished" alert, next to a Reply button for a spoken or typed message, so you can answer without opening the app.
+
+## Hands-free
+
+- The speaker button under a reply reads it aloud on the watch. "Read replies aloud" in the watch's settings does it automatically for the session on screen.
+- Double Tap (pinch twice) presses the main button: Approve on a request, Speak or Reply in a session.
+- Siri and the Action Button: "Ask Sessions" sends a spoken message to your most recent free session without opening the app; "Open Top Session" opens the one that needs you.
+- The watch face complication and the Smart Stack widget show what waits for you across all computers; a tap opens the session that needs you most.
+
 ## When the watch alerts
 
 - An approval request always alerts.
@@ -58,7 +73,8 @@ Alerts normally say only "Session finished" or "Approval needed", because alerts
 - It is a set of hooks plus a small background agent that the first session starts and that exits a few minutes after the last session closes. Nothing is installed outside the plugin and `~/.session-remote`.
 - It never reads, stores or sends your Claude login, API keys or tokens, and it never calls a model. It starts Claude Code only if you turn on "start from watch". Your sessions run exactly as they would without the plugin.
 - Until a watch is paired, the hooks do nothing and start nothing.
-- What leaves the computer after pairing: session titles (the first line of your prompt), folder names, the latest reply, and the command or file in an approval request. All of it is end-to-end encrypted between this computer and your watch; the relay in between forwards ciphertext. Push notifications contain no prompt or reply text.
+- When an interactive session starts, the plugin adds one short note to it: that you paired a watch, and that a message beginning with the plugin's fixed line is yours. Without it a careful model may decline a message it only sees arriving through a hook. Permission rules are not changed by it.
+- What leaves the computer after pairing: session titles (the first line of your prompt), folder names, the computer's name, your one-tap replies, the latest reply, and the command or file in an approval request. All of it is end-to-end encrypted between this computer and your watch; the relay in between forwards ciphertext. Push notifications contain no prompt or reply text.
 - Company-managed machines can block third-party plugin hooks; the plugin then stays silent.
 
 `/session-remote:status` shows the connection state and paired devices. Deleting `~/.session-remote` removes all state.

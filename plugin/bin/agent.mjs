@@ -10,13 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AuthStore } from '../lib/auth.js';
 import { makeAudit } from '../lib/audit.js';
+import { cleanQuickReplies, computerName } from '../lib/core.js';
 import { loadBridgeKey } from '../lib/e2e.js';
 import { HookSessionManager } from '../lib/hook-sessions.js';
 import { Pusher, makeTransport } from '../lib/push.js';
 import { connectRelay, loadRelayCredentials } from '../lib/relay-client.js';
 import { createServer } from '../lib/server.js';
 import { makeTranscriber } from '../lib/transcribe.js';
-import { HOME, agentFile, readJson, readSettings } from './common.mjs';
+import { HOME, agentFile, hostName, readJson, readSettings } from './common.mjs';
 
 const IDLE_EXIT_MS = Number(process.env.SESSION_REMOTE_IDLE_EXIT_MS ?? 10 * 60 * 1000);
 fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -180,7 +181,12 @@ const server = createServer({
   log,
   audit,
   bridgeKey: loadBridgeKey(HOME),
-  info: { authMode: 'none', capabilities: { ...HookSessionManager.capabilities, start: startFromWatch, push: Boolean(transport) } },
+  info: {
+    authMode: 'none',
+    name: computerName(settings.name, hostName()),
+    quickReplies: cleanQuickReplies(settings.quickReplies),
+    capabilities: { ...HookSessionManager.capabilities, start: startFromWatch, push: Boolean(transport) },
+  },
   local: {
     secret,
     async handle(name, body, signal) {

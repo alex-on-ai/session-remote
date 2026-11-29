@@ -42,6 +42,8 @@ export function notificationFor(event, title, { redact = false } = {}) {
           body: redact ? 'Open the app to read the reply.' : clip(event.summary ?? '', 300),
         },
         sound: 'default',
+        // The watch offers one-tap answers on this alert.
+        category: 'REPLY',
         'thread-id': event.sessionId,
       },
       sessionID: event.sessionId,

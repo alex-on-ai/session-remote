@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off]
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -50,6 +50,20 @@ try {
     console.log(devices.length ? `Paired devices: ${devices.map((d) => `${d.name} (${d.id})`).join(', ')}` : 'Paired devices: none');
     console.log(`Start from watch: ${readSettings().startFromWatch === true ? 'on' : 'off'}`);
     console.log(`Alert text: ${readSettings().alertText === true ? 'on' : 'off'}`);
+    console.log(`Quiet at computer: ${readSettings().quietAtComputer !== false ? 'on' : 'off'}`);
+  } else if (cmd === 'quiet-at-computer') {
+    const settings = readSettings();
+    if (arg === 'on' || arg === 'off') {
+      settings.quietAtComputer = arg === 'on';
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    } else if (arg) {
+      throw new Error('use "on" or "off"');
+    }
+    console.log(settings.quietAtComputer !== false
+      ? 'Quiet at computer: on. No "finished" alert while you used this computer in the last minute. Approval requests always alert.'
+      : 'Quiet at computer: off. Every finished session alerts the watch.');
   } else if (cmd === 'alert-text') {
     const settings = readSettings();
     if (arg === 'on' || arg === 'off') {
@@ -98,7 +112,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off]');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off]');
     process.exit(2);
   }
 } catch (err) {

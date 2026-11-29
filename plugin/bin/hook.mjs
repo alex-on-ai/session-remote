@@ -4,7 +4,32 @@
 //
 // Rule one: never get in the user's way. Any failure exits 0 with no output, which leaves Claude
 // Code behaving exactly as if the plugin were not installed.
+import fs from 'node:fs';
 import { ensureAgent, isPaired, local } from './common.mjs';
+
+/**
+ * The name the host app gave this session, read from the end of its transcript file. The format is
+ * not documented, so this is best effort: no name simply means the watch shows the first prompt.
+ */
+function sessionTitle(file) {
+  try {
+    const size = fs.statSync(file).size;
+    const len = Math.min(size, 262_144);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, 'r');
+    fs.readSync(fd, buf, 0, len, size - len);
+    fs.closeSync(fd);
+    const lines = buf.toString('utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"custom-title"')) continue;
+      const title = JSON.parse(lines[i]).customTitle;
+      if (typeof title === 'string' && title.trim()) return title.trim().slice(0, 200);
+    }
+  } catch {
+    /* no title */
+  }
+  return undefined;
+}
 
 const mode = process.argv[2] ?? 'event';
 
@@ -42,6 +67,9 @@ try {
   const agent = await ensureAgent({ start: event !== 'SessionEnd' });
   if (!agent) process.exit(0);
   const wait = event === 'PermissionRequest' ? 580_000 : 3_000;
+  if ((event === 'UserPromptSubmit' || event === 'Stop') && typeof input.transcript_path === 'string') {
+    input.session_title = sessionTitle(input.transcript_path);
+  }
   const out = await local(agent, 'hook', input, wait);
   if (out?.hookSpecificOutput) process.stdout.write(JSON.stringify(out));
 } catch {

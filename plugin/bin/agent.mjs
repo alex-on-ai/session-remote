@@ -47,6 +47,24 @@ const settings = readSettings();
 const startFromWatch = settings.startFromWatch === true;
 // Off by default: alert text passes through the relay and Apple outside the end-to-end encryption.
 const alertText = settings.alertText === true;
+// On by default: no "finished" alert while the keyboard or mouse was used in the last minute.
+const quietAtComputer = settings.quietAtComputer !== false;
+
+/** True when someone used this computer's keyboard or mouse within the last minute (macOS only; false elsewhere). */
+function atComputer() {
+  if (process.platform !== 'darwin') return false;
+  return new Promise((resolve) => {
+    const child = spawn('/usr/sbin/ioreg', ['-c', 'IOHIDSystem', '-d', '4'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    child.stdout.on('data', (c) => (out += c));
+    child.on('error', () => resolve(false));
+    child.on('close', () => {
+      const ns = Number(/"HIDIdleTime" = (\d+)/.exec(out)?.[1]);
+      resolve(Number.isFinite(ns) && ns / 1e9 < 60);
+    });
+    setTimeout(() => { child.kill(); resolve(false); }, 2000).unref();
+  });
+}
 const dirsFile = path.join(HOME, 'dirs.json');
 
 /**
@@ -110,7 +128,7 @@ const server = createServer({
       if (name === 'hook') return manager.handleHook(body, { signal });
       if (name === 'wake') return { prompt: await manager.waitForPrompt(String(body.session_id ?? ''), { signal }) };
       if (name === 'status') {
-        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alertText };
+        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alertText, quietAtComputer };
       }
       if (name === 'stop') {
         setTimeout(shutdown, 50);
@@ -128,6 +146,7 @@ const pusher = new Pusher({
   titleOf: (id) => manager.runs.get(id)?.title ?? 'Session',
   isActive: server.isDeviceActive,
   redact: !alertText,
+  atComputer: quietAtComputer ? atComputer : null,
   log,
 });
 manager.subscribe((ev) => void pusher.onEvent(ev).catch(() => {}));

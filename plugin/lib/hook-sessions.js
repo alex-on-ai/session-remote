@@ -15,6 +15,20 @@ import { HttpError, briefTool, clip, truncateSummary, DEFAULT_CONFIRM_PATTERN } 
 /** A prompt that opens with an app-generated tag: `<wake …>` or any hyphenated tag such as `<task-notification>`. */
 const APP_MESSAGE = /^<(wake|[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)[\s>/]/;
 
+/**
+ * A short, readable title from a typed prompt: attached-file references (`@"/path/x.png"`, `@src/a.js`),
+ * image markers and tagged blocks are dropped. Empty when nothing readable is left.
+ */
+export function titleFrom(text) {
+  const plain = String(text ?? '')
+    .replace(/<([a-z][\w-]*)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/@"[^"]*"|@'[^']*'|(^|\s)@[^\s@]*[/.][^\s]*/g, ' ')
+    .replace(/\[(Image|Pasted text)[^\]]*\]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /[\p{L}\p{N}]/u.test(plain) ? clip(plain, 80) : '';
+}
+
 const MAX_EVENTS = 2000;
 
 export class HookSessionManager {
@@ -91,6 +105,14 @@ export class HookSessionManager {
   }
 
   // ---- hook events ---------------------------------------------------------
+
+  /** The session's own name in the host app, when the hook could read one, beats a title made from a prompt. */
+  #appTitle(s, input) {
+    const title = typeof input.session_title === 'string' ? clip(input.session_title.replace(/\s+/g, ' ').trim(), 80) : '';
+    if (!title || this.owned.has(s.sessionId)) return;
+    s.title = title;
+    s.titled = true;
+  }
 
   #session(input) {
     const id = String(input.session_id ?? '');
@@ -170,9 +192,15 @@ export class HookSessionManager {
         const text = String(input.prompt ?? '').trim();
         // The host app also submits its own messages as prompts (`<wake reason="mention" …>`,
         // `<task-notification>`, …). Those are not something the person typed: never show them.
-        if (text && !APP_MESSAGE.test(text)) {
-          if (!s.titled) {
-            s.title = clip(text.replace(/\s+/g, ' '), 80);
+        const app = APP_MESSAGE.test(text);
+        // Who began this turn decides whether its end is worth an alert: the person, or the app itself
+        // (a `<wake>` from a channel is the app talking to a background session).
+        s.turn = !app ? 'user' : /^<wake[\s>]/.test(text) ? 'wake' : 'app';
+        this.#appTitle(s, input);
+        if (text && !app) {
+          const title = titleFrom(text);
+          if (!s.titled && title) {
+            s.title = title;
             s.titled = true;
           }
           // A prompt sent from the watch was recorded when it was sent.
@@ -190,11 +218,19 @@ export class HookSessionManager {
         return {};
       case 'Stop': {
         const full = String(input.last_assistant_message ?? '').trim();
-        s.last = { summary: truncateSummary(full) || 'Finished.', full: clip(full, 6000), isError: false, at: this.now() };
+        const turn = s.turn ?? 'user';
+        s.turn = null;
+        this.#appTitle(s, input);
         s.replied = true;
         this.#dropPermissions(s.sessionId, 'turn ended');
         s.status = 'idle';
-        this.emit(s.sessionId, 'reply', s.last);
+        // A turn the app began is announced only when it ends with something to read, and a channel
+        // wake never is: those sessions answer through tools, all day, with nobody waiting.
+        const silent = turn === 'wake' || (turn === 'app' && !full);
+        if (full || !silent) {
+          s.last = { summary: truncateSummary(full) || 'Finished.', full: clip(full, 6000), isError: false, at: this.now() };
+        }
+        if (!silent) this.emit(s.sessionId, 'reply', s.last);
         this.emit(s.sessionId, 'status', { status: 'idle' });
         return {};
       }
@@ -309,6 +345,7 @@ export class HookSessionManager {
     if (!waker && !closing) this.#checkRoom();
     this.#rollLast(s);
     this.#remember(s, 'user', clean);
+    s.turn = 'user';
     this.#setStatus(s, 'running');
     if (waker) waker(clean);
     else if (closing) s.queued = clean;
@@ -367,7 +404,7 @@ export class HookSessionManager {
     const text = prompt.trim().slice(0, 8000);
     const sessionId = crypto.randomUUID();
     const s = {
-      sessionId, dir, title: clip(text.replace(/\s+/g, ' '), 80), titled: true,
+      sessionId, dir, title: titleFrom(text) || path.basename(dir), titled: true, turn: 'user',
       status: 'running', last: null, startedAt: this.now(), seenAt: this.now(), messages: [],
     };
     this.runs.set(sessionId, s);

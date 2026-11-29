@@ -34,6 +34,13 @@ Run `/session-remote:start-from-watch on` and the watch gets a **+** button: pic
 
 `/session-remote:start-from-watch off` turns it off again.
 
+## When the watch alerts
+
+- An approval request always alerts.
+- A finished reply alerts only if nobody used this computer's keyboard or mouse in the last minute (macOS). Turn that off with `/session-remote:quiet-at-computer off`.
+- Turns the app starts by itself (a channel waking a background session, a turn that ends without any text) never alert.
+- Sessions show the name the app gave them when there is one; otherwise the first prompt you typed, without attachment paths.
+
 ## Alert text (optional, off by default)
 
 Alerts normally say only "Session finished" or "Approval needed", because alerts pass through the relay and Apple outside the end-to-end encryption. To see the session name and a short summary in the alert, run `/session-remote:alert-text on`. With it on, that text is readable by the relay and Apple. Turn it off with `/session-remote:alert-text off`.

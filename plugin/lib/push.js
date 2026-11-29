@@ -135,17 +135,33 @@ export class Pusher {
   /**
    * @param {{auth: import('./auth.js').AuthStore, transport: Function | null, titleOf: (sessionId: string) => string,
    *          isActive?: (deviceId: string) => boolean, redact?: boolean,
-   *          atComputer?: (() => boolean | Promise<boolean>) | null, log?: Function}} deps
+   *          atComputer?: (() => boolean | Promise<boolean>) | null, log?: Function,
+   *          cursorOf?: null | ((deviceId: string) => number), confirmMs?: number}} deps
    */
-  constructor({ auth, transport, titleOf, isActive = () => false, redact = false, atComputer = null, log = () => {} }) {
-    Object.assign(this, { auth, transport, titleOf, isActive, redact, atComputer, log });
+  constructor({ auth, transport, titleOf, isActive = () => false, redact = false, atComputer = null, log = () => {}, cursorOf = null, confirmMs = 6000 }) {
+    Object.assign(this, { auth, transport, titleOf, isActive, redact, atComputer, log, cursorOf, confirmMs });
+  }
+
+  /**
+   * An open poll does not prove the watch is awake: it suspends the app when the wrist drops and the
+   * poll stays open on this side. A watch that is awake asks for the next events right after getting
+   * one, so no such request within a few seconds means the event did not arrive.
+   */
+  async #received(deviceId, seq) {
+    if (!this.cursorOf || !(seq > 0)) return true;
+    const until = Date.now() + this.confirmMs;
+    while (Date.now() < until) {
+      if (this.cursorOf(deviceId) >= seq) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return this.cursorOf(deviceId) >= seq;
   }
 
   get enabled() {
     return Boolean(this.transport);
   }
 
-  /** Called for every bridge event. Devices with the app open (polling) are skipped. */
+  /** Called for every bridge event. Devices that have the app open and confirm the event are skipped. */
   async onEvent(event) {
     if (!this.transport) return 0;
     const n = notificationFor(event, this.titleOf(event.sessionId), { redact: this.redact });
@@ -153,14 +169,14 @@ export class Pusher {
     // Someone typing at the computer can see the reply there. Approval requests always go out, and so
     // does the answer to a turn that was asked for from the watch.
     if (n.kind === 'finished' && !event.remote && this.atComputer && (await this.atComputer())) return 0;
-    let sent = 0;
-    for (const target of this.auth.pushTargets()) {
-      if (this.isActive(target.deviceId)) continue;
+    const results = await Promise.all(this.auth.pushTargets().map(async (target) => {
+      if (this.isActive(target.deviceId) && (await this.#received(target.deviceId, event.seq))) return 0;
       const r = await this.transport(target, n);
-      if (r.ok) sent += 1;
-      else if (r.gone) this.auth.setPush(target.deviceId, null);
+      if (r.ok) return 1;
+      if (r.gone) this.auth.setPush(target.deviceId, null);
       else this.log(`push failed (${r.status}${r.reason ? ' ' + r.reason : ''}) for device ${target.deviceId}`);
-    }
-    return sent;
+      return 0;
+    }));
+    return results.reduce((a, b) => a + b, 0);
   }
 }

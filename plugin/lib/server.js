@@ -65,6 +65,9 @@ export function createServer({ auth, manager, log = () => {}, audit = () => {}, 
   // Devices with the app open right now (they are polling), so push can skip them.
   const lastSeen = new Map();
   const isActive = (deviceId) => Date.now() - (lastSeen.get(deviceId) ?? 0) < 35_000;
+  // The newest event each device has confirmed: a poll asks for what comes after the last one it
+  // received. A watch that fell asleep mid-poll stops confirming, and push uses that to tell.
+  const confirmed = new Map();
 
   // Global brake on unauthenticated traffic (pairing guesses, bad tokens).
   const failures = [];
@@ -173,6 +176,8 @@ export function createServer({ auth, manager, log = () => {}, audit = () => {}, 
     };
     const longPoll = async (sessionId) => {
       const ctl = new AbortController();
+      const asked = num('after', 0);
+      if (asked <= manager.seq) confirmed.set(device.id, Math.max(confirmed.get(device.id) ?? 0, asked));
       const beat = setInterval(() => lastSeen.set(device.id, Date.now()), 10_000);
       res.on('close', () => {
         clearInterval(beat);
@@ -288,5 +293,6 @@ export function createServer({ auth, manager, log = () => {}, audit = () => {}, 
   });
   server.requestTimeout = 0; // long-polls and SSE outlive the default
   server.isDeviceActive = isActive;
+  server.deviceCursor = (deviceId) => confirmed.get(deviceId) ?? 0;
   return server;
 }

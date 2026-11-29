@@ -54,7 +54,7 @@ Under each reply the watch offers one-tap answers: Continue, Yes, No, Run the te
 
 - The speaker button under a reply reads it aloud on the watch. "Read replies aloud" in the watch's settings does it automatically for the session on screen.
 - Double Tap (pinch twice) presses the main button: Approve on a request, Speak or Reply in a session.
-- Siri and the Action Button: "Ask Sessions" sends a spoken message to your most recent free session without opening the app; "Open Top Session" opens the one that needs you.
+- Siri and the Action Button: "Ask Sessions" sends a spoken message to your most recent free session without opening the app; "Speak to Session" opens it already recording; "Open Top Session" opens the one that needs you.
 - The watch face complication and the Smart Stack widget show what waits for you across all computers; a tap opens the session that needs you most.
 
 ## When the watch alerts

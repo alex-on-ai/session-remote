@@ -211,6 +211,7 @@ const pusher = new Pusher({
   transport,
   titleOf: (id) => manager.runs.get(id)?.title ?? 'Session',
   isActive: server.isDeviceActive,
+  cursorOf: server.deviceCursor,
   redact: !alertText,
   atComputer: quietAtComputer ? atComputer : null,
   log,

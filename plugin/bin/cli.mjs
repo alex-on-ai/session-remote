@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off]
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AuthStore } from '../lib/auth.js';
@@ -51,7 +52,41 @@ try {
     console.log(`Start from watch: ${readSettings().startFromWatch === true ? 'on' : 'off'}`);
     console.log(`Alert text: ${readSettings().alertText === true ? 'on' : 'off'}`);
     console.log(`Quiet at computer: ${readSettings().quietAtComputer !== false ? 'on' : 'off'}`);
+    console.log(`Voice button: ${readSettings().voice?.command ? 'on' : 'off'}`);
     console.log(`Show in Claude app: ${readSettings().showInApp !== false ? 'on' : 'off'}`);
+  } else if (cmd === 'voice') {
+    const settings = readSettings();
+    if (arg === 'on') {
+      // Look for a speech-to-text program the way a terminal would find it. Whisper also needs
+      // ffmpeg, so the terminal's PATH is kept for running it.
+      const r = spawnSync(process.env.SHELL || '/bin/sh', ['-l', '-i', '-c', 'echo "SR_MLX=$(command -v mlx_whisper)"; echo "SR_WHISPER=$(command -v whisper)"; echo "SR_PATH=$PATH"'], { encoding: 'utf8', timeout: 20_000 });
+      const found = (k) => new RegExp(`^SR_${k}=(/.*)$`, 'm').exec(r.stdout ?? '')?.[1]?.trim();
+      const mlx = found('MLX');
+      const whisper = found('WHISPER');
+      const command = mlx
+        ? [mlx, '{file}', '--model', 'mlx-community/whisper-large-v3-turbo', '--output-dir', '{dir}', '--output-format', 'txt']
+        : whisper
+          ? [whisper, '{file}', '--model', 'turbo', '--output_dir', '{dir}', '--output_format', 'txt']
+          : null;
+      if (!command) {
+        console.log('No speech-to-text program found on this computer, so the voice button stays off.');
+        console.log('Install one, then run this again: `pip install mlx-whisper` (Apple silicon Mac) or `pip install openai-whisper`. Both need ffmpeg.');
+        process.exit(0);
+      }
+      settings.voice = { command, path: found('PATH') };
+    } else if (arg === 'off') {
+      delete settings.voice;
+    } else if (arg) {
+      throw new Error('use "on" or "off"');
+    }
+    if (arg) {
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    }
+    console.log(settings.voice?.command
+      ? `Voice button: on. The watch records up to a minute, and ${path.basename(settings.voice.command[0])} on this computer turns it into text. The recording never leaves this computer and is deleted right after. The first message can take a while: the speech model is downloaded once.`
+      : 'Voice button: off. Turn it on with: voice on (needs mlx-whisper or openai-whisper installed on this computer).');
   } else if (cmd === 'show-in-app') {
     const settings = readSettings();
     if (arg === 'on' || arg === 'off') {
@@ -126,7 +161,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off]');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off]');
     process.exit(2);
   }
 } catch (err) {

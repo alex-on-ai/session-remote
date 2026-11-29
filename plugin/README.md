@@ -38,6 +38,10 @@ Run `/session-remote:start-from-watch on` and the watch gets a **+** button: pic
 
 On a Mac with the Claude desktop app, a session you start from the watch appears in the app's session list as soon as its first reply is in. The plugin hands it over with Claude Code's own `claude --desktop --resume`, and from then on it is an ordinary session of the app: continue it at the computer or from the watch. Turn this off with `/session-remote:show-in-app off`; the session then stays in the background and you open it with `claude --resume`.
 
+## Voice button (optional, off by default)
+
+`/session-remote:voice on` adds a record button to the watch: tap, speak for up to a minute, tap again, and the text is sent as your message. The recording goes to your computer end to end encrypted, is turned into text there by a speech-to-text program you already have (`mlx-whisper` on an Apple silicon Mac, or `openai-whisper`; both need `ffmpeg`), and is deleted right after. Nothing is sent to a speech service. Without one of those programs the watch keeps its normal keyboard and dictation.
+
 ## When the watch alerts
 
 - An approval request always alerts.

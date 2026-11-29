@@ -15,6 +15,7 @@ import { HookSessionManager } from '../lib/hook-sessions.js';
 import { Pusher, makeTransport } from '../lib/push.js';
 import { connectRelay, loadRelayCredentials } from '../lib/relay-client.js';
 import { createServer } from '../lib/server.js';
+import { makeTranscriber } from '../lib/transcribe.js';
 import { HOME, agentFile, readJson, readSettings } from './common.mjs';
 
 const IDLE_EXIT_MS = Number(process.env.SESSION_REMOTE_IDLE_EXIT_MS ?? 10 * 60 * 1000);
@@ -164,7 +165,16 @@ const transport = relay
   ? makeTransport({ provider: 'relay', relay: { url: new URL('/v1/push', relay.url).href, bearer: `${relay.bridgeId}:${relay.secret}` } })
   : null;
 
+// Voice messages: the watch records, a speech-to-text program on this computer turns the recording
+// into text. Off until the owner sets one up (`voice on`); the audio never leaves this computer.
+const voice = settings.voice && typeof settings.voice === 'object' ? settings.voice : null;
+const transcribe = makeTranscriber(voice, {
+  timeoutMs: 180_000,
+  env: typeof voice?.path === 'string' ? { ...process.env, PATH: voice.path } : process.env,
+});
+
 const server = createServer({
+  transcribe,
   auth,
   manager,
   log,
@@ -178,7 +188,7 @@ const server = createServer({
       if (name === 'hook') return manager.handleHook(body, { signal });
       if (name === 'wake') return { prompt: await manager.waitForPrompt(String(body.session_id ?? ''), { signal }) };
       if (name === 'status') {
-        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alertText, quietAtComputer };
+        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alertText, quietAtComputer, voice: Boolean(transcribe) };
       }
       if (name === 'stop') {
         setTimeout(shutdown, 50);

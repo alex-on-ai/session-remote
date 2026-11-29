@@ -49,9 +49,17 @@ try {
     if (/^sdk-/.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '')) process.exit(0);
     // Runs in the background for as long as the session is idle. If the user dictates a prompt on
     // the watch, hand it to Claude Code: exit code 2 with the text on stderr wakes the session.
-    const agent = await ensureAgent();
-    if (!agent) process.exit(0);
-    const out = await local(agent, 'wake', { session_id: input.session_id }, 43_000_000);
+    // The agent may be restarted while this waits (an update, a changed setting): find the new one
+    // and keep listening, or the watch could not reach this session until its next reply.
+    let out = null;
+    for (let tries = 0; tries < 5 && !out; tries += 1) {
+      if (tries) await new Promise((r) => setTimeout(r, 3000));
+      const agent = await ensureAgent();
+      if (!agent) process.exit(0);
+      const started = Date.now();
+      out = await local(agent, 'wake', { session_id: input.session_id }, 43_000_000);
+      if (!out && Date.now() - started > 60_000) tries = 0; // it listened for a while: not a failing loop
+    }
     if (out?.prompt) {
       process.stderr.write(
         'The user sent the following message from their watch through the Session Remote plugin. ' +

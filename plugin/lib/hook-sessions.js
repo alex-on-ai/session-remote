@@ -30,13 +30,15 @@ export function titleFrom(text) {
 }
 
 const MAX_EVENTS = 2000;
+/** How the wake hook introduces a prompt that came from the watch (see plugin/bin/hook.mjs). */
+export const WAKE_PREFIX = 'The user sent the following message from their watch';
 
 export class HookSessionManager {
   /**
    * @param {{config?: object, now?: () => number, dirs?: Record<string, number>, saveDirs?: (d: Record<string, number>) => void,
    *   launcher?: null | ((o: {sessionId: string, dir: string, text: string, resume: boolean}) => {kill: () => void, exited: Promise<{code: number|null}>})}} [deps]
    */
-  constructor({ config = {}, now = Date.now, launcher = null, dirs = {}, saveDirs = () => {}, saved = null, onChange = null } = {}) {
+  constructor({ config = {}, now = Date.now, launcher = null, dirs = {}, saveDirs = () => {}, saved = null, onChange = null, handover = null } = {}) {
     this.now = now;
     this.launcher = launcher;
     this.saveDirs = saveDirs;
@@ -50,6 +52,7 @@ export class HookSessionManager {
       staleSessionMs: 12 * 60 * 60 * 1000,
       maxKnownDirs: 30,
       maxLaunched: 3,
+      handoverWaitMs: 15_000,
       confirmPattern: DEFAULT_CONFIRM_PATTERN,
       ...config,
     };
@@ -63,13 +66,15 @@ export class HookSessionManager {
     this.seq = 0;
     this.waiters = new Set();
     this.onChange = onChange;
+    /** Moves a finished watch-started session into the desktop app, so it is listed there too. Resolves true when the app took it. */
+    this.handover = handover;
     this.#restore(saved);
   }
 
   /** What survives a restart of the agent: the session list as the watch last saw it. */
   snapshot() {
     return {
-      runs: [...this.runs.values()].map(({ queued, turn, ...s }) => s),
+      runs: [...this.runs.values()].map(({ queued, turn, handing, ...s }) => s),
       owned: [...this.owned.keys()],
     };
   }
@@ -220,12 +225,14 @@ export class HookSessionManager {
         this.#appTitle(s, input);
         if (text && !app) {
           const title = titleFrom(text);
-          if (!s.titled && title) {
+          if (!s.titled && title && !text.startsWith(WAKE_PREFIX)) {
             s.title = title;
             s.titled = true;
           }
           // A prompt sent from the watch was recorded when it was sent.
-          if (s.messages.at(-1)?.role !== 'user' || s.messages.at(-1).text !== clip(text, 1500)) {
+          if (text.startsWith(WAKE_PREFIX)) {
+            /* the watch's own prompt coming back through the wake hook: already recorded */
+          } else if (s.messages.at(-1)?.role !== 'user' || s.messages.at(-1).text !== clip(text, 1500)) {
             s.remote = false; // typed at the computer
             this.#rollLast(s);
             this.#remember(s, 'user', text);
@@ -360,7 +367,9 @@ export class HookSessionManager {
     const s = this.runs.get(id);
     if (!s) throw new HttpError(404, 'session_not_found');
     if (s.status !== 'idle') throw new HttpError(409, 'session_busy');
-    const waker = this.wakers.get(id);
+    if (s.handing) await s.handing;
+    let waker = this.wakers.get(id);
+    if (!waker && s.handed && !this.owned.has(id)) waker = await this.#awaitWaker(id, this.config.handoverWaitMs);
     const resumable = Boolean(this.launcher) && this.owned.has(id);
     if (!waker && !resumable) throw new HttpError(409, 'session_not_listening');
     const clean = text.trim().slice(0, 8000);
@@ -416,7 +425,37 @@ export class HookSessionManager {
       s.seenAt = this.now();
       s.status = 'idle';
       this.emit(s.sessionId, 'status', { status: 'idle' });
+      if (s.replied && code === 0 && !proc.stopped) this.#handOver(s);
     });
+  }
+
+  /**
+   * A session started from the watch would otherwise exist only in the background. Once its turn
+   * is over, give it to the desktop app: it shows up in the app's list like any other session, and
+   * from then on it is the app's session, which the watch follows and prompts through its hooks.
+   */
+  #handOver(s) {
+    if (!this.handover || s.handing) return;
+    const id = s.sessionId;
+    s.handing = Promise.resolve()
+      .then(() => this.handover({ sessionId: id, dir: s.dir }))
+      .catch(() => false)
+      .then((ok) => {
+        s.handing = null;
+        // Not taken, or a new turn began here in the meantime: it stays a background session.
+        if (!ok || this.owned.get(id) !== null) return false;
+        this.owned.delete(id);
+        s.handed = true;
+        this.onChange?.();
+        return true;
+      });
+  }
+
+  /** The app opens a session it was given a moment before its hooks start listening. */
+  async #awaitWaker(id, waitMs) {
+    const until = Date.now() + waitMs;
+    while (!this.wakers.has(id) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    return this.wakers.get(id);
   }
 
   /** Start a session in a folder Claude Code was already used in. Off unless the owner enabled it. */

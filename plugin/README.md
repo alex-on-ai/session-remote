@@ -34,6 +34,10 @@ Run `/session-remote:start-from-watch on` and the watch gets a **+** button: pic
 
 `/session-remote:start-from-watch off` turns it off again.
 
+### In the Claude app too
+
+On a Mac with the Claude desktop app, a session you start from the watch appears in the app's session list as soon as its first reply is in. The plugin hands it over with Claude Code's own `claude --desktop --resume`, and from then on it is an ordinary session of the app: continue it at the computer or from the watch. Turn this off with `/session-remote:show-in-app off`; the session then stays in the background and you open it with `claude --resume`.
+
 ## When the watch alerts
 
 - An approval request always alerts.

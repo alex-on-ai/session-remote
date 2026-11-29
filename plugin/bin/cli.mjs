@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off]
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -51,6 +51,20 @@ try {
     console.log(`Start from watch: ${readSettings().startFromWatch === true ? 'on' : 'off'}`);
     console.log(`Alert text: ${readSettings().alertText === true ? 'on' : 'off'}`);
     console.log(`Quiet at computer: ${readSettings().quietAtComputer !== false ? 'on' : 'off'}`);
+    console.log(`Show in Claude app: ${readSettings().showInApp !== false ? 'on' : 'off'}`);
+  } else if (cmd === 'show-in-app') {
+    const settings = readSettings();
+    if (arg === 'on' || arg === 'off') {
+      settings.showInApp = arg === 'on';
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (isPaired()) await ensureAgent();
+    } else if (arg) {
+      throw new Error('use "on" or "off"');
+    }
+    console.log(settings.showInApp !== false
+      ? 'Show in Claude app: on. A session started from the watch appears in the Claude desktop app when its first reply is in (macOS, with the app installed).'
+      : 'Show in Claude app: off. Sessions started from the watch stay in the background; open one with `claude --resume`.');
   } else if (cmd === 'quiet-at-computer') {
     const settings = readSettings();
     if (arg === 'on' || arg === 'off') {
@@ -112,7 +126,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off]');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off]');
     process.exit(2);
   }
 } catch (err) {

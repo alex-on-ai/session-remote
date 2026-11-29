@@ -100,6 +100,38 @@ function launchClaude({ sessionId, dir, text, resume }) {
   return { kill: () => child.kill('SIGTERM'), exited };
 }
 
+/**
+ * Give a finished watch-started session to the Claude desktop app, with Claude Code's own
+ * `claude --desktop --resume <id>`: the session then appears in the app's list. That command wants a
+ * terminal, so it runs under `script`. macOS only; anywhere else the session stays in the background.
+ */
+const showInApp = settings.showInApp !== false && process.platform === 'darwin' && fs.existsSync('/Applications/Claude.app');
+function handOver({ sessionId, dir }) {
+  return new Promise((resolve) => {
+    const bin = typeof settings.claude === 'string' && settings.claude ? settings.claude : 'claude';
+    const quote = (v) => `'${String(v).replaceAll("'", `'\\''`)}'`;
+    const cmd = `exec ${[bin, '--desktop', '--resume', sessionId].map(quote).join(' ')}`;
+    let out = '';
+    let child;
+    try {
+      child = spawn('/usr/bin/script', ['-q', '/dev/null', process.env.SHELL || '/bin/sh', '-l', '-i', '-c', cmd], {
+        cwd: dir, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      return resolve(false);
+    }
+    const timer = setTimeout(() => child.kill('SIGTERM'), 30_000);
+    child.stdout.on('data', (c) => (out = (out + c).slice(-4000)));
+    child.once('error', () => resolve(false));
+    child.once('exit', () => {
+      clearTimeout(timer);
+      const ok = /Opening session/.test(out);
+      log(ok ? `session ${sessionId} is now in the Claude app` : `the Claude app did not take session ${sessionId}`);
+      resolve(ok);
+    });
+  });
+}
+
 // The session list is kept on disk (owner-only) so restarting the agent does not empty the watch.
 const sessionsFile = path.join(HOME, 'sessions.json');
 let saveTimer = null;
@@ -119,6 +151,7 @@ const manager = new HookSessionManager({
     }, 500);
   },
   launcher: startFromWatch ? launchClaude : null,
+  handover: startFromWatch && showInApp ? handOver : null,
   dirs: readJson(dirsFile) ?? {},
   saveDirs: (dirs) => fs.writeFileSync(dirsFile, JSON.stringify(dirs), { mode: 0o600 }),
 });

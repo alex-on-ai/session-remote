@@ -100,7 +100,24 @@ function launchClaude({ sessionId, dir, text, resume }) {
   return { kill: () => child.kill('SIGTERM'), exited };
 }
 
+// The session list is kept on disk (owner-only) so restarting the agent does not empty the watch.
+const sessionsFile = path.join(HOME, 'sessions.json');
+let saveTimer = null;
+const saveSessions = () => {
+  try {
+    fs.writeFileSync(sessionsFile, JSON.stringify(manager.snapshot()), { mode: 0o600 });
+  } catch (err) {
+    log(`could not save sessions: ${err.code ?? err.message}`);
+  }
+};
 const manager = new HookSessionManager({
+  saved: readJson(sessionsFile),
+  onChange: () => {
+    saveTimer ??= setTimeout(() => {
+      saveTimer = null;
+      saveSessions();
+    }, 500);
+  },
   launcher: startFromWatch ? launchClaude : null,
   dirs: readJson(dirsFile) ?? {},
   saveDirs: (dirs) => fs.writeFileSync(dirsFile, JSON.stringify(dirs), { mode: 0o600 }),
@@ -152,6 +169,7 @@ const pusher = new Pusher({
 manager.subscribe((ev) => void pusher.onEvent(ev).catch(() => {}));
 
 function shutdown() {
+  saveSessions();
   try {
     if (readJson(agentFile())?.pid === process.pid) fs.unlinkSync(agentFile());
   } catch {

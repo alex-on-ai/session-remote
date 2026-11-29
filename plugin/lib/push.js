@@ -148,8 +148,9 @@ export class Pusher {
     if (!this.transport) return 0;
     const n = notificationFor(event, this.titleOf(event.sessionId), { redact: this.redact });
     if (!n) return 0;
-    // Someone typing at the computer can see the reply there. Approval requests always go out.
-    if (n.kind === 'finished' && this.atComputer && (await this.atComputer())) return 0;
+    // Someone typing at the computer can see the reply there. Approval requests always go out, and so
+    // does the answer to a turn that was asked for from the watch.
+    if (n.kind === 'finished' && !event.remote && this.atComputer && (await this.atComputer())) return 0;
     let sent = 0;
     for (const target of this.auth.pushTargets()) {
       if (this.isActive(target.deviceId)) continue;

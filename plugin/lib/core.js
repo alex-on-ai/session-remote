@@ -4,9 +4,23 @@ export const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
 export const SHORT_ENOUGH = 240;
 
+/** Markdown to the plain text a notification or a one-line summary can show. */
+export function plainText(md) {
+  return String(md ?? '')
+    .replace(/^\s*\|?[\s:|-]*-{3,}[\s:|-]*$/gm, ' ') // table and horizontal rules
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s{0,3}>\s?/gm, '')
+    .replace(/^(\s*)[-*+]\s+/gm, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/g, '$1$2')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\s*\|\s*/g, ' ');
+}
+
 /** Fallback when the model call fails: first sentences up to ~SHORT_ENOUGH chars. */
 export function truncateSummary(text, max = SHORT_ENOUGH) {
-  const flat = text.replace(/```[\s\S]*?```/g, ' [code] ').replace(/\s+/g, ' ').trim();
+  const flat = plainText(text.replace(/```[\s\S]*?```/g, ' [code] ')).replace(/\s+/g, ' ').trim();
   if (flat.length <= max) return flat;
   const sentences = flat.match(/[^.!?]+[.!?]+(\s|$)/g) ?? [];
   let out = '';

@@ -36,7 +36,7 @@ export class HookSessionManager {
    * @param {{config?: object, now?: () => number, dirs?: Record<string, number>, saveDirs?: (d: Record<string, number>) => void,
    *   launcher?: null | ((o: {sessionId: string, dir: string, text: string, resume: boolean}) => {kill: () => void, exited: Promise<{code: number|null}>})}} [deps]
    */
-  constructor({ config = {}, now = Date.now, launcher = null, dirs = {}, saveDirs = () => {} } = {}) {
+  constructor({ config = {}, now = Date.now, launcher = null, dirs = {}, saveDirs = () => {}, saved = null, onChange = null } = {}) {
     this.now = now;
     this.launcher = launcher;
     this.saveDirs = saveDirs;
@@ -62,6 +62,26 @@ export class HookSessionManager {
     this.events = [];
     this.seq = 0;
     this.waiters = new Set();
+    this.onChange = onChange;
+    this.#restore(saved);
+  }
+
+  /** What survives a restart of the agent: the session list as the watch last saw it. */
+  snapshot() {
+    return {
+      runs: [...this.runs.values()].map(({ queued, turn, ...s }) => s),
+      owned: [...this.owned.keys()],
+    };
+  }
+
+  #restore(saved) {
+    for (const s of Array.isArray(saved?.runs) ? saved.runs : []) {
+      if (!s || typeof s.sessionId !== 'string' || !Array.isArray(s.messages)) continue;
+      if (this.now() - (s.seenAt ?? 0) > this.config.staleSessionMs) continue;
+      // Whatever was running or waiting for an answer then is not known to be now.
+      this.runs.set(s.sessionId, { ...s, status: 'idle', turn: null });
+    }
+    if (this.launcher) for (const id of saved?.owned ?? []) if (this.runs.has(id)) this.owned.set(id, null);
   }
 
   static capabilities = { prompt: true, start: false, interrupt: false, fork: false, history: false };
@@ -73,6 +93,7 @@ export class HookSessionManager {
     this.events.push(ev);
     if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
     for (const w of [...this.waiters]) w(ev);
+    this.onChange?.();
     return ev;
   }
 
@@ -205,6 +226,7 @@ export class HookSessionManager {
           }
           // A prompt sent from the watch was recorded when it was sent.
           if (s.messages.at(-1)?.role !== 'user' || s.messages.at(-1).text !== clip(text, 1500)) {
+            s.remote = false; // typed at the computer
             this.#rollLast(s);
             this.#remember(s, 'user', text);
           }
@@ -230,7 +252,8 @@ export class HookSessionManager {
         if (full || !silent) {
           s.last = { summary: truncateSummary(full) || 'Finished.', full: clip(full, 6000), isError: false, at: this.now() };
         }
-        if (!silent) this.emit(s.sessionId, 'reply', s.last);
+        // `remote`: the watch asked for this turn, so its owner is waiting for the answer there.
+        if (!silent) this.emit(s.sessionId, 'reply', s.remote ? { ...s.last, remote: true } : s.last);
         this.emit(s.sessionId, 'status', { status: 'idle' });
         return {};
       }
@@ -346,6 +369,7 @@ export class HookSessionManager {
     this.#rollLast(s);
     this.#remember(s, 'user', clean);
     s.turn = 'user';
+    s.remote = true;
     this.#setStatus(s, 'running');
     if (waker) waker(clean);
     else if (closing) s.queued = clean;
@@ -404,7 +428,7 @@ export class HookSessionManager {
     const text = prompt.trim().slice(0, 8000);
     const sessionId = crypto.randomUUID();
     const s = {
-      sessionId, dir, title: titleFrom(text) || path.basename(dir), titled: true, turn: 'user',
+      sessionId, dir, title: titleFrom(text) || path.basename(dir), titled: true, turn: 'user', remote: true,
       status: 'running', last: null, startedAt: this.now(), seenAt: this.now(), messages: [],
     };
     this.runs.set(sessionId, s);

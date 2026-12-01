@@ -5,7 +5,9 @@
 // Rule one: never get in the user's way. Any failure exits 0 with no output, which leaves Claude
 // Code behaving exactly as if the plugin were not installed.
 import fs from 'node:fs';
-import { ensureAgent, isPaired, local } from './common.mjs';
+import { appTitle } from './app-title.mjs';
+import { ensureAgent, isPaired, local, readSettings } from './common.mjs';
+import { refreshService } from './service.mjs';
 
 /**
  * The name the host app gave this session, read from the end of its transcript file. The format is
@@ -80,12 +82,14 @@ try {
   }
 
   const event = input.hook_event_name;
+  if (event === 'SessionStart' && readSettings().alwaysOn === true) refreshService();
   // A session that is ending should not start the agent just to say goodbye.
   const agent = await ensureAgent({ start: event !== 'SessionEnd' });
   if (!agent) process.exit(0);
   const wait = event === 'PermissionRequest' ? 580_000 : 3_000;
   if ((event === 'UserPromptSubmit' || event === 'Stop') && typeof input.transcript_path === 'string') {
-    input.session_title = sessionTitle(input.transcript_path);
+    // Sessions the desktop app starts on its own (a project's thread) are named only in the app.
+    input.session_title = sessionTitle(input.transcript_path) ?? appTitle(input.session_id);
   }
   const out = await local(agent, 'hook', input, wait);
   if (out?.hookSpecificOutput) process.stdout.write(JSON.stringify(out));

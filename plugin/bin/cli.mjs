@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off] | quick-replies [add <text> | remove <number> | reset] | name [text]
+// Session Remote plugin CLI: pair | status | devices | revoke [id] | stop | always-on [on|off] | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off] | quick-replies [add <text> | remove <number> | reset] | name [text]
 // Used by the /session-remote:pair and /session-remote:status commands; also fine to run by hand.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import { AuthStore } from '../lib/auth.js';
 import { makeAudit } from '../lib/audit.js';
 import { cleanQuickReplies, computerName } from '../lib/core.js';
 import { announceCode, loadRelayCredentials, registerWithRelay, saveRelayCredentials } from '../lib/relay-client.js';
+import { installService, removeService, serviceFile, supported as serviceSupported } from './service.mjs';
 import { DEFAULT_RELAY, HOME, ensureAgent, hostName, isPaired, local, readJson, agentFile, readSettings, settingsFile } from './common.mjs';
 
 const [cmd = 'status', arg, ...more] = process.argv.slice(2);
@@ -43,6 +44,16 @@ try {
     await announceCode(relay, code);
     console.log(`Pairing code: ${code.slice(0, 4)} ${code.slice(4)}`);
     console.log(`Type it into the Session Remote app on your watch before ${new Date(expiresAt).toLocaleTimeString()}. It works once.`);
+    // A watch that finds its computer "offline" is no use: unless the owner said no, keep the agent
+    // up between sessions and after a restart.
+    const settings = readSettings();
+    if (settings.alwaysOn === undefined && serviceSupported() && installService()) {
+      settings.alwaysOn = true;
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts; the system starts it again
+      for (let i = 0; i < 30 && !(await ensureAgent({ start: i > 10 })); i++) await new Promise((r) => setTimeout(r, 200));
+      console.log('This computer now stays reachable from the watch whenever it is awake, also after a restart. Turn that off with: always-on off');
+    }
   } else if (cmd === 'status') {
     const relay = loadRelayCredentials(HOME);
     const agent = await ensureAgent({ start: false });
@@ -51,6 +62,7 @@ try {
     console.log(`Relay: ${relay ? relay.url : 'not registered yet (run the pair command)'}`);
     console.log(`Background agent: ${status ? `running, relay ${status.relayState}, ${status.sessions} open session(s)` : 'not running (it starts with the next session once a watch is paired)'}`);
     console.log(devices.length ? `Paired devices: ${devices.map((d) => `${d.name} (${d.id})`).join(', ')}` : 'Paired devices: none');
+    console.log(`Always on: ${readSettings().alwaysOn === true ? (fs.existsSync(serviceFile()) ? 'on' : 'on (not registered with the system: run "always-on on")') : 'off'}`);
     console.log(`Start from watch: ${readSettings().startFromWatch === true ? 'on' : 'off'}`);
     console.log(`Alert text: ${readSettings().alertText === true ? 'on' : 'off'}`);
     console.log(`Quiet at computer: ${readSettings().quietAtComputer !== false ? 'on' : 'off'}`);
@@ -174,6 +186,25 @@ try {
     } else {
       console.log('Alert text: off. Alerts say only that a session finished or needs approval.');
     }
+  } else if (cmd === 'always-on') {
+    const settings = readSettings();
+    if (arg === 'on' || arg === 'off') {
+      if (arg === 'on' && !serviceSupported()) throw new Error('always-on works on macOS and Linux');
+      settings.alwaysOn = arg === 'on';
+      fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+      await stopAgent(); // the agent reads the setting when it starts
+      if (arg === 'on') {
+        if (!installService() && isPaired()) await ensureAgent();
+      } else {
+        removeService();
+        if (isPaired() && settings.startFromWatch === true) await ensureAgent();
+      }
+    } else if (arg) {
+      throw new Error('use "on" or "off"');
+    }
+    console.log(settings.alwaysOn === true
+      ? 'Always on: on. The background agent runs whenever you are logged in, also after a restart, so the watch can reach this computer any time it is awake. A sleeping computer is still out of reach. Turn it off with: always-on off'
+      : 'Always on: off. The background agent runs only while a session is open, so the watch shows this computer as offline in between. Turn it on with: always-on on');
   } else if (cmd === 'start-from-watch') {
     const settings = readSettings();
     if (arg === 'on' || arg === 'off') {
@@ -205,7 +236,7 @@ try {
     await stopAgent();
     console.log('Background agent stopped.');
   } else {
-    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off] | quick-replies [add <text> | remove <number> | reset] | name [text]');
+    console.error('usage: cli.mjs pair | status | devices | revoke [deviceId] | stop | always-on [on|off] | start-from-watch [on|off] | alert-text [on|off] | quiet-at-computer [on|off] | show-in-app [on|off] | voice [on|off] | quick-replies [add <text> | remove <number> | reset] | name [text]');
     process.exit(2);
   }
 } catch (err) {

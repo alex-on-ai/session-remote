@@ -213,6 +213,7 @@ export class HookSessionManager {
     const s = this.#session(input);
     switch (event) {
       case 'SessionStart':
+        if (this.owned.get(s.sessionId) && s.status === 'running') this.emit(s.sessionId, 'text', { text: 'Claude Code is up. Reading your message…' });
         return {};
       case 'UserPromptSubmit': {
         const text = String(input.prompt ?? '').trim();
@@ -474,6 +475,8 @@ export class HookSessionManager {
     this.#remember(s, 'user', text);
     this.emit(sessionId, 'status', { status: 'running' });
     this.#launch(s, text, false);
+    // Claude Code takes a while to come up: say so, or the watch shows nothing for that long.
+    this.emit(sessionId, 'text', { text: 'Starting Claude Code…' });
     return { sessionId };
   }
 

@@ -56,21 +56,52 @@ export async function announceCode(creds, code) {
  * Keep a WebSocket to the relay open and answer forwarded requests from the local server.
  * @param {{creds: object, localPort: () => number, log?: Function, WebSocketImpl?: typeof WebSocket}} opts
  */
-export function connectRelay({ creds, localPort, log = () => {}, WebSocketImpl = globalThis.WebSocket }) {
+export function connectRelay({ creds, localPort, log = () => {}, WebSocketImpl = globalThis.WebSocket, pingMs = 20_000, deadMs = 50_000 }) {
   let ws = null;
   let stopped = false;
   let delay = 1000;
   let timer = null;
+  let lastHeard = 0;
+  let lastTick = Date.now();
+  let answersPings = false;
+
+  const retry = (after = delay) => {
+    if (stopped || timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      open();
+    }, after);
+    timer.unref?.();
+    delay = Math.min(delay * 2, 30_000);
+  };
+
+  /** Give up on a connection that has gone quiet and dial again at once. */
+  const redial = (why) => {
+    log(`relay connection ${why}, reconnecting`);
+    const old = ws;
+    ws = null;
+    try {
+      old?.close();
+    } catch {
+      /* already gone */
+    }
+    delay = 1000;
+    retry(200);
+  };
 
   const open = () => {
     if (stopped) return;
     const url = new URL('/v1/connect', creds.url);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocketImpl(url);
-    ws.addEventListener('open', () => {
-      ws.send(JSON.stringify({ type: 'hello', bridgeId: creds.bridgeId, secret: creds.secret }));
+    const sock = new WebSocketImpl(url);
+    ws = sock;
+    lastHeard = Date.now();
+    sock.addEventListener('open', () => {
+      sock.send(JSON.stringify({ type: 'hello', bridgeId: creds.bridgeId, secret: creds.secret }));
     });
-    ws.addEventListener('message', async (m) => {
+    sock.addEventListener('message', async (m) => {
+      if (ws !== sock) return;
+      lastHeard = Date.now();
       let msg;
       try {
         msg = JSON.parse(typeof m.data === 'string' ? m.data : Buffer.from(m.data).toString('utf8'));
@@ -82,8 +113,12 @@ export function connectRelay({ creds, localPort, log = () => {}, WebSocketImpl =
         log('relay connected');
         return;
       }
+      if (msg.type === 'pong') {
+        answersPings = true;
+        return;
+      }
       if (msg.type !== 'req') return;
-      const reply = (status, body) => ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'res', id: msg.id, status, body }));
+      const reply = (status, body) => sock.readyState === 1 && sock.send(JSON.stringify({ type: 'res', id: msg.id, status, body }));
       if (!ALLOWED.has(`${msg.method} ${msg.path}`)) return reply(404, { error: 'not_found' });
       try {
         const r = await fetch(`http://127.0.0.1:${localPort()}${msg.path}`, {
@@ -96,24 +131,39 @@ export function connectRelay({ creds, localPort, log = () => {}, WebSocketImpl =
         reply(502, { error: 'bridge_error' });
       }
     });
-    const retry = () => {
-      if (stopped || timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        open();
-      }, delay);
-      timer.unref?.();
-      delay = Math.min(delay * 2, 30_000);
+    const lost = () => {
+      if (ws === sock) retry();
     };
-    ws.addEventListener('close', retry);
-    ws.addEventListener('error', retry);
+    sock.addEventListener('close', lost);
+    sock.addEventListener('error', lost);
   };
   open();
+
+  // A connection can die without either end hearing about it (the lid was closed, the network
+  // changed): the relay then still believes this computer is there and the watch waits for nothing.
+  // So ask the relay regularly, and dial again when it stops answering or the computer just woke up.
+  const beat = setInterval(() => {
+    const now = Date.now();
+    const slept = now - lastTick > pingMs * 3;
+    lastTick = now;
+    if (stopped || !ws) return;
+    if (slept) return redial('slept through its check');
+    if (answersPings && now - lastHeard > deadMs) return redial('went quiet');
+    if (ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify({ type: 'ping' }));
+      } catch {
+        /* the close handler takes it from here */
+      }
+    }
+  }, pingMs);
+  beat.unref?.();
 
   return {
     stop() {
       stopped = true;
       clearTimeout(timer);
+      clearInterval(beat);
       ws?.close();
     },
   };

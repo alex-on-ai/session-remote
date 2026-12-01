@@ -23,14 +23,14 @@ What it cannot do unless you turn on "start from watch" (below): start a new ses
 
 ## Start from watch (optional, off by default)
 
-Run `/session-remote:start-from-watch on` and the watch gets a **+** button: pick a folder, say or type a request, and a session starts on the computer with no window open.
+Run `/session-remote:start-from-watch on` and the watch gets a **New session** button at the top of its list: one tap and it is recording, in the folder you used last (tap the folder to pick another). Say or type the request and a session starts on the computer with no window open. The watch shows each step while it starts.
 
 - The plugin runs the `claude` command you already have, through your login shell, exactly as `claude -p` in a terminal would: your login, your settings, your permission rules. It does not read or pass on any login or key.
 - Only folders Claude Code was already used in on this computer (while the plugin was paired) are offered.
 - Anything your permission rules do not allow is asked on the watch and refused if nobody answers within about ten minutes.
 - The session ends its process after each reply. The reply stays on the watch, a follow-up continues the same session, and on the computer you can open it with `claude --resume`.
 - At most three watch-started sessions run at once.
-- While this is on, the background agent keeps running until you log out, instead of exiting when the last session closes. After a restart it comes back with your next Claude Code session.
+- While this is on, the background agent keeps running until you log out, instead of exiting when the last session closes. With always-on (below) it also comes back by itself after a restart.
 
 `/session-remote:start-from-watch off` turns it off again.
 
@@ -70,7 +70,8 @@ Alerts normally say only "Session finished" or "Approval needed", because alerts
 
 ## How it works, and what it never does
 
-- It is a set of hooks plus a small background agent that the first session starts and that exits a few minutes after the last session closes. Nothing is installed outside the plugin and `~/.session-remote`.
+- It is a set of hooks plus a small background agent. Pairing a watch turns on **always-on**: the agent is registered with your account's own service manager (a launchd agent on macOS, a systemd user unit on Linux), so it runs whenever you are logged in, also after a restart, and the watch finds the computer any time it is awake. `/session-remote:always-on off` removes that again; the agent then runs only while a session is open and the watch shows the computer as asleep in between. Nothing else is installed outside the plugin and `~/.session-remote`.
+- A computer that is asleep cannot be reached. The watch says so ("asleep or off", with when it was last seen) and keeps showing what it knew.
 - It never reads, stores or sends your Claude login, API keys or tokens, and it never calls a model. It starts Claude Code only if you turn on "start from watch". Your sessions run exactly as they would without the plugin.
 - Until a watch is paired, the hooks do nothing and start nothing.
 - When an interactive session starts, the plugin adds one short note to it: that you paired a watch, and that a message beginning with the plugin's fixed line is yours. Without it a careful model may decline a message it only sees arriving through a hook. Permission rules are not changed by it.

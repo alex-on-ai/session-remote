@@ -47,6 +47,8 @@ const audit = makeAudit(path.join(HOME, 'audit.jsonl'));
 const auth = new AuthStore(path.join(HOME, 'state.json'), { audit });
 const settings = readSettings();
 const startFromWatch = settings.startFromWatch === true;
+// Stay up without an open session, so the watch always finds this computer (see service.mjs).
+const alwaysOn = settings.alwaysOn === true;
 // Off by default: alert text passes through the relay and Apple outside the end-to-end encryption.
 const alertText = settings.alertText === true;
 // On by default: no "finished" alert while the keyboard or mouse was used in the last minute.
@@ -194,7 +196,7 @@ const server = createServer({
       if (name === 'hook') return manager.handleHook(body, { signal });
       if (name === 'wake') return { prompt: await manager.waitForPrompt(String(body.session_id ?? ''), { signal }) };
       if (name === 'status') {
-        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alertText, quietAtComputer, voice: Boolean(transcribe) };
+        return { pid: process.pid, relay: relay?.url ?? null, relayState, sessions: manager.openCount(), devices: auth.listDevices(), startFromWatch, alwaysOn, alertText, quietAtComputer, voice: Boolean(transcribe) };
       }
       if (name === 'stop') {
         setTimeout(shutdown, 50);
@@ -234,6 +236,22 @@ server.listen(0, '127.0.0.1', () => {
   const { port } = server.address();
   fs.writeFileSync(agentFile(), JSON.stringify({ port, secret, pid: process.pid, startedAt: Date.now() }), { mode: 0o600 });
   log(`agent started on 127.0.0.1:${port}, relay ${relay?.url ?? 'not registered'}`);
+  // Two sessions opening at once (after a restart) can each start an agent before either has
+  // registered. The one whose registration was overwritten steps down: two agents with one
+  // identity keep knocking each other off the relay, and the watch then shows no sessions.
+  const stepDownIfReplaced = () => {
+    const owner = readJson(agentFile());
+    if (!owner?.pid || owner.pid === process.pid) return;
+    try {
+      process.kill(owner.pid, 0);
+    } catch {
+      return; // the registered agent is gone; keep running
+    }
+    log(`another agent (pid ${owner.pid}) is registered, exiting`);
+    process.exit(0);
+  };
+  setTimeout(stepDownIfReplaced, 1500).unref();
+  setInterval(stepDownIfReplaced, 30_000).unref();
   if (relay) {
     connectRelay({
       creds: relay,
@@ -245,8 +263,8 @@ server.listen(0, '127.0.0.1', () => {
     });
   }
   setInterval(() => {
-    // With start-from-watch on, the agent has to be there when the watch asks.
-    if (startFromWatch || manager.openCount() > 0 || manager.permissions.size > 0) lastBusy = Date.now();
+    // With always-on or start-from-watch, the agent has to be there when the watch asks.
+    if (alwaysOn || startFromWatch || manager.openCount() > 0 || manager.permissions.size > 0) lastBusy = Date.now();
     else if (Date.now() - lastBusy > IDLE_EXIT_MS) {
       log('no open sessions, exiting');
       shutdown();

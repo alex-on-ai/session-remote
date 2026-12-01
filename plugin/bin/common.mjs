@@ -57,14 +57,37 @@ export async function local(agent, name, body, timeoutMs) {
   }
 }
 
-async function alive(agent) {
+async function alive(agent, timeoutMs = 500) {
   if (!agent?.port) return false;
   try {
-    const res = await fetch(`http://127.0.0.1:${agent.port}/healthz`, { signal: AbortSignal.timeout(500) });
+    const res = await fetch(`http://127.0.0.1:${agent.port}/healthz`, { signal: AbortSignal.timeout(timeoutMs) });
     return res.ok;
   } catch {
     return false;
   }
+}
+
+/** Is this pid a background agent of ours? A pid left in the file after a restart can be anything. */
+function isAgentProcess(pid) {
+  if (!Number.isInteger(pid) || process.platform === 'win32') return false;
+  try {
+    return execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).includes('agent.mjs');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does the registered agent answer? One whose process is there but slow (the computer is busy
+ * starting Claude Code or turning speech into text) gets a few seconds: starting a second agent
+ * knocks the first off the relay and orphans the sessions it started for the watch.
+ * @returns {Promise<'up' | 'busy' | 'gone'>}
+ */
+export async function reachAgent(agent) {
+  if (await alive(agent)) return 'up';
+  if (!agent?.pid || agent.pid === process.pid || !isAgentProcess(agent.pid)) return 'gone';
+  for (let i = 0; i < 2; i++) if (await alive(agent, 1500)) return 'up';
+  return 'busy';
 }
 
 /**
@@ -79,8 +102,10 @@ export function agentEnv(env = process.env) {
 /** Return the running agent's address, starting the agent if needed. Null if it will not start. */
 export async function ensureAgent({ start = true } = {}) {
   let agent = readJson(AGENT_FILE);
-  if (await alive(agent)) return agent;
-  if (!start) return null;
+  const state = await reachAgent(agent);
+  if (state === 'up') return agent;
+  // Busy: this one event goes unreported; a rival agent would cost far more.
+  if (state === 'busy' || !start) return null;
   spawn(process.execPath, [path.join(here, 'agent.mjs')], { detached: true, stdio: 'ignore', env: agentEnv() }).unref();
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 100));

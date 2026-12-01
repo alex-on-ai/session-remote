@@ -1,6 +1,6 @@
 {
   "name": "session-remote",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Sends finished and needs-approval alerts to the Session Remote watch app and lets you approve, deny or dictate from your wrist. Never reads or sends your login.",
   "author": {
     "name": "Session Remote"

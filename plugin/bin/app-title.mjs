@@ -19,6 +19,7 @@ function sessionsRoot() {
 const PLACEHOLDER = /^(Local session \(from a project\)|Remote Control session\b.*)$/;
 const HEAD = 512; // the session id sits in the first bytes of each file
 const LIMIT = 4_000_000;
+const NEWEST = 40;
 
 const subdirs = (dir) => {
   try {
@@ -42,6 +43,9 @@ export function appTitle(sessionId, root = sessionsRoot()) {
     }
     // A session that is running was written to a moment ago: look at the newest files first.
     files.sort((a, b) => b.mtime - a.mtime);
+    // Only those: a hook waits on this, and opening every file the app ever wrote takes seconds
+    // on a busy computer, long enough for the hook to be cancelled and the event to be lost.
+    files.length = Math.min(files.length, NEWEST);
     const needle = `"cliSessionId":"${sessionId}"`;
     const head = Buffer.alloc(HEAD);
     for (const { file } of files) {

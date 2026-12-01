@@ -17,7 +17,7 @@ import { Pusher, makeTransport } from '../lib/push.js';
 import { connectRelay, loadRelayCredentials } from '../lib/relay-client.js';
 import { createServer } from '../lib/server.js';
 import { makeTranscriber } from '../lib/transcribe.js';
-import { HOME, agentFile, hostName, readJson, readSettings } from './common.mjs';
+import { HOME, agentFile, hostName, reachAgent, readJson, readSettings } from './common.mjs';
 
 const IDLE_EXIT_MS = Number(process.env.SESSION_REMOTE_IDLE_EXIT_MS ?? 10 * 60 * 1000);
 fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -33,15 +33,8 @@ const log = (...a) => {
 
 // One agent per computer.
 const existing = readJson(agentFile());
-if (existing?.pid && existing.pid !== process.pid) {
-  try {
-    process.kill(existing.pid, 0);
-    const ok = await fetch(`http://127.0.0.1:${existing.port}/healthz`, { signal: AbortSignal.timeout(500) }).then((r) => r.ok, () => false);
-    if (ok) process.exit(0);
-  } catch {
-    /* stale file */
-  }
-}
+// A registered agent that is merely slow to answer still owns its sessions: leave it be.
+if (existing?.pid && existing.pid !== process.pid && (await reachAgent(existing)) !== 'gone') process.exit(0);
 
 const audit = makeAudit(path.join(HOME, 'audit.jsonl'));
 const auth = new AuthStore(path.join(HOME, 'state.json'), { audit });
@@ -81,7 +74,7 @@ function launchClaude({ sessionId, dir, text, resume }) {
   const flags = ['-p', resume ? '--resume' : '--session-id', sessionId];
   // Hooks in that session run `node`; make sure the one running this agent is found.
   const PATH = [path.dirname(fs.realpathSync(process.execPath)), process.env.PATH].filter(Boolean).join(path.delimiter);
-  const opts = { cwd: dir, env: { ...process.env, PATH }, stdio: ['pipe', 'ignore', 'ignore'] };
+  const opts = { cwd: dir, env: { ...process.env, PATH }, stdio: ['pipe', 'pipe', 'ignore'] };
   // Start it the way a terminal would, through the user's login shell: PATH and whatever their
   // shell profile sets up for Claude Code come from there, and this agent never has to see it.
   const quote = (v) => `'${String(v).replaceAll("'", `'\\''`)}'`;
@@ -93,10 +86,15 @@ function launchClaude({ sessionId, dir, text, resume }) {
       log(`claude did not start: ${err.code ?? err.message}`);
       resolve({ code: -1 });
     });
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       if (code) log(`claude ended with code ${code} for session ${sessionId}`);
-      resolve({ code });
+      resolve({ code, output });
     });
+  });
+  // What the run prints is its reply: kept as a fallback for when the Stop hook does not arrive.
+  let output = '';
+  child.stdout.on('data', (chunk) => {
+    output = (output + chunk).slice(-24_000);
   });
   child.stdin.on('error', () => {});
   child.stdin.end(text);

@@ -403,7 +403,7 @@ export class HookSessionManager {
       proc = { kill() {}, exited: Promise.resolve({ code: -1 }) };
     }
     this.owned.set(s.sessionId, proc);
-    void proc.exited.then(({ code }) => {
+    void proc.exited.then(({ code, output }) => {
       if (this.owned.get(s.sessionId) !== proc) return;
       this.owned.set(s.sessionId, null);
       if (!this.runs.has(s.sessionId)) return;
@@ -414,6 +414,15 @@ export class HookSessionManager {
         return this.#launch(s, next, true);
       }
       s.queued = null;
+      // The Stop hook brings the reply. When that hook was cancelled (a busy computer), what the
+      // run printed is the same reply: better than telling the watch there was none.
+      const printed = typeof output === 'string' ? output.trim() : '';
+      if (!s.replied && code === 0 && !proc.stopped && printed) {
+        s.replied = true;
+        s.turn = null;
+        s.last = { summary: truncateSummary(printed) || 'Finished.', full: clip(printed, 6000), isError: false, at: this.now() };
+        this.emit(s.sessionId, 'reply', { ...s.last, remote: true });
+      }
       if (!s.replied) {
         const summary = proc.stopped
           ? 'Stopped from the watch.'

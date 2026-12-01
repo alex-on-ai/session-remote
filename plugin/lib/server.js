@@ -214,6 +214,18 @@ export function createServer({ auth, manager, log = () => {}, audit = () => {}, 
       return send(res, 200, { text: await transcribe(Buffer.from(body.audio, 'base64')) });
     }
 
+    // A recording has begun on the watch: load the speech model, and when it is for a new session,
+    // start Claude Code in that folder, so both are ready when the words arrive.
+    if (resource === 'prepare' && method === 'POST') {
+      const body = await readJson(req);
+      transcribe?.warm?.();
+      let prepared = false;
+      if (typeof body.dir === 'string' && typeof manager.prepare === 'function') {
+        prepared = await manager.prepare({ dir: body.dir }).then((r) => r.prepared === true, () => false);
+      }
+      return send(res, 200, { ok: true, prepared });
+    }
+
     if (resource === 'device') {
       if (!id && method === 'DELETE') {
         auth.revoke(device.id);

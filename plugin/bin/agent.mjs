@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { AuthStore } from '../lib/auth.js';
 import { makeAudit } from '../lib/audit.js';
 import { cleanQuickReplies, computerName } from '../lib/core.js';
@@ -66,12 +67,16 @@ const dirsFile = path.join(HOME, 'dirs.json');
 
 /**
  * Run the user's own Claude Code for one turn, exactly as typing `claude -p` in that folder would:
- * their login, their settings, their permission rules. The prompt goes in on stdin. The session
- * reports back through this plugin's hooks, so approvals reach the watch like any other session.
+ * their login, their settings, their permission rules. The session reports back through this
+ * plugin's hooks, so approvals reach the watch like any other session.
+ *
+ * The prompt goes in on stdin as one line of Claude Code's streaming input. That lets it be started
+ * before its prompt exists (`text: null`, while the person is still talking to the watch) and be
+ * handed the prompt with `send` once it does: it is up and waiting instead of starting then.
  */
-function launchClaude({ sessionId, dir, text, resume }) {
+function launchClaude({ sessionId, dir, text = null, resume }) {
   const bin = typeof settings.claude === 'string' && settings.claude ? settings.claude : 'claude';
-  const flags = ['-p', resume ? '--resume' : '--session-id', sessionId];
+  const flags = ['-p', resume ? '--resume' : '--session-id', sessionId, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
   // Hooks in that session run `node`; make sure the one running this agent is found.
   const PATH = [path.dirname(fs.realpathSync(process.execPath)), process.env.PATH].filter(Boolean).join(path.delimiter);
   const opts = { cwd: dir, env: { ...process.env, PATH }, stdio: ['pipe', 'pipe', 'ignore'] };
@@ -91,15 +96,35 @@ function launchClaude({ sessionId, dir, text, resume }) {
       resolve({ code, output });
     });
   });
-  // What the run prints is its reply: kept as a fallback for when the Stop hook does not arrive.
+  // The run reports its reply as a `result` line: kept as a fallback for when the Stop hook does
+  // not arrive. One turn per run, so that line also means there is nothing more to send.
   let output = '';
+  let buf = '';
   child.stdout.on('data', (chunk) => {
-    output = (output + chunk).slice(-24_000);
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (!line.includes('"result"')) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.type !== 'result') continue;
+        output = String(msg.result ?? '').slice(-24_000);
+        child.stdin.end();
+      } catch {
+        /* not a complete message */
+      }
+    }
   });
   child.stdin.on('error', () => {});
-  child.stdin.end(text);
-  log(`${resume ? 'resumed' : 'started'} session ${sessionId} from the watch`);
-  return { kill: () => child.kill('SIGTERM'), exited };
+  const send = (prompt) => {
+    child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`);
+    log(`${resume ? 'resumed' : 'started'} session ${sessionId} from the watch`);
+  };
+  if (text === null) log(`Claude Code starting ahead of a voice message (${sessionId})`);
+  else send(text);
+  return { kill: () => child.kill('SIGTERM'), exited, send };
 }
 
 /**
@@ -171,6 +196,9 @@ const transport = relay
 const voice = settings.voice && typeof settings.voice === 'object' ? settings.voice : null;
 const transcribe = makeTranscriber(voice, {
   timeoutMs: 180_000,
+  // Keeps the speech model loaded between messages (Whisper only; anything else runs as configured).
+  helper: fileURLToPath(new URL('./speech-server.py', import.meta.url)),
+  log,
   env: typeof voice?.path === 'string' ? { ...process.env, PATH: voice.path } : process.env,
 });
 
@@ -219,6 +247,7 @@ const pusher = new Pusher({
 manager.subscribe((ev) => void pusher.onEvent(ev).catch(() => {}));
 
 function shutdown() {
+  manager.stopPrepared();
   saveSessions();
   try {
     if (readJson(agentFile())?.pid === process.pid) fs.unlinkSync(agentFile());

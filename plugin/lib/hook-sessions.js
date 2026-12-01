@@ -53,6 +53,8 @@ export class HookSessionManager {
       maxKnownDirs: 30,
       maxLaunched: 3,
       handoverWaitMs: 15_000,
+      /** How long a session started ahead of its prompt waits for that prompt. */
+      prepareTtlMs: 120_000,
       confirmPattern: DEFAULT_CONFIRM_PATTERN,
       ...config,
     };
@@ -62,6 +64,10 @@ export class HookSessionManager {
     this.permissions = new Map();
     /** session id -> resolver of the wake hook that is currently waiting for a dictated prompt */
     this.wakers = new Map();
+    /** Claude Code started ahead of its prompt (see prepare): {sessionId, dir, proc, timer}. */
+    this.prepared = null;
+    /** Ids of such starts that were given up: their late hook events are not sessions. */
+    this.discarded = new Set();
     this.events = [];
     this.seq = 0;
     this.waiters = new Set();
@@ -198,6 +204,8 @@ export class HookSessionManager {
    */
   async handleHook(input, { signal } = {}) {
     const event = input?.hook_event_name;
+    // Claude Code started ahead of its prompt is not a session yet: nobody has asked it anything.
+    if (this.prepared?.sessionId === input?.session_id || this.discarded.has(input?.session_id)) return {};
     if (event === 'SessionEnd') {
       const id = String(input.session_id ?? '');
       // A session started from the watch ends its process after every turn; it stays listed so the
@@ -390,15 +398,17 @@ export class HookSessionManager {
   // ---- sessions started from the watch (only with a launcher) ---------------
 
   #checkRoom() {
-    const running = [...this.owned.values()].filter(Boolean).length;
+    const running = [...this.owned.values()].filter(Boolean).length + (this.prepared ? 1 : 0);
     if (running >= this.config.maxLaunched) throw new HttpError(429, 'too_many_running');
   }
 
-  #launch(s, text, resume) {
+  /** @param ready a process started ahead of this prompt (see prepare): it only needs the text */
+  #launch(s, text, resume, ready = null) {
     s.replied = false;
     let proc;
     try {
-      proc = this.launcher({ sessionId: s.sessionId, dir: s.dir, text, resume });
+      if (ready) ready.send(text);
+      proc = ready ?? this.launcher({ sessionId: s.sessionId, dir: s.dir, text, resume });
     } catch {
       proc = { kill() {}, exited: Promise.resolve({ code: -1 }) };
     }
@@ -468,14 +478,84 @@ export class HookSessionManager {
     return this.wakers.get(id);
   }
 
+  /**
+   * A recording for a new session has begun on the watch. Start Claude Code in that folder now, so
+   * it is up by the time the words arrive. It is sent nothing yet, shows up nowhere, and is stopped
+   * if no prompt follows. Needs a launcher whose process can be handed its prompt later (`send`).
+   */
+  async prepare({ dir } = {}) {
+    if (!this.launcher) throw new HttpError(501, 'not_supported');
+    if (typeof dir !== 'string' || !this.knownDirs.has(dir)) throw new HttpError(403, 'dir_not_allowed');
+    const giveUp = (p) => {
+      p.timer = setTimeout(() => this.stopPrepared(), this.config.prepareTtlMs);
+      p.timer.unref?.();
+    };
+    if (this.prepared?.dir === dir) {
+      clearTimeout(this.prepared.timer);
+      giveUp(this.prepared);
+      return { prepared: true };
+    }
+    this.stopPrepared();
+    try {
+      this.#checkRoom();
+    } catch {
+      return { prepared: false }; // no room now: the start itself will say so, or find room by then
+    }
+    const sessionId = crypto.randomUUID();
+    let proc;
+    try {
+      proc = this.launcher({ sessionId, dir, text: null, resume: false });
+    } catch {
+      return { prepared: false };
+    }
+    if (typeof proc?.send !== 'function') {
+      proc?.kill?.();
+      return { prepared: false };
+    }
+    const p = { sessionId, dir, proc, timer: null };
+    giveUp(p);
+    this.prepared = p;
+    void proc.exited.then(() => {
+      if (this.prepared !== p) return;
+      clearTimeout(p.timer);
+      this.prepared = null;
+      this.#discard(sessionId);
+    });
+    return { prepared: true };
+  }
+
+  /** Stop Claude Code that was started ahead of a prompt which never came. */
+  stopPrepared() {
+    const p = this.prepared;
+    if (!p) return;
+    this.prepared = null;
+    clearTimeout(p.timer);
+    this.#discard(p.sessionId);
+    p.proc.kill();
+  }
+
+  #discard(id) {
+    this.discarded.add(id);
+    if (this.discarded.size > 20) this.discarded.delete(this.discarded.values().next().value);
+  }
+
   /** Start a session in a folder Claude Code was already used in. Off unless the owner enabled it. */
   async start({ dir, prompt } = {}) {
     if (!this.launcher) throw new HttpError(501, 'not_supported');
     if (typeof prompt !== 'string' || !prompt.trim()) throw new HttpError(400, 'prompt_required');
     if (typeof dir !== 'string' || !this.knownDirs.has(dir)) throw new HttpError(403, 'dir_not_allowed');
-    this.#checkRoom();
+    // Claude Code may already be up in this folder, started when the recording began.
+    let ready = null;
+    if (this.prepared?.dir === dir) {
+      ready = this.prepared;
+      this.prepared = null;
+      clearTimeout(ready.timer);
+    } else {
+      this.stopPrepared();
+      this.#checkRoom();
+    }
     const text = prompt.trim().slice(0, 8000);
-    const sessionId = crypto.randomUUID();
+    const sessionId = ready?.sessionId ?? crypto.randomUUID();
     const s = {
       sessionId, dir, title: titleFrom(text) || path.basename(dir), titled: true, turn: 'user', remote: true,
       status: 'running', last: null, startedAt: this.now(), seenAt: this.now(), messages: [],
@@ -483,9 +563,9 @@ export class HookSessionManager {
     this.runs.set(sessionId, s);
     this.#remember(s, 'user', text);
     this.emit(sessionId, 'status', { status: 'running' });
-    this.#launch(s, text, false);
+    this.#launch(s, text, false, ready?.proc);
     // Claude Code takes a while to come up: say so, or the watch shows nothing for that long.
-    this.emit(sessionId, 'text', { text: 'Starting Claude Code…' });
+    this.emit(sessionId, 'text', { text: ready ? 'Claude Code is up. Reading your message…' : 'Starting Claude Code…' });
     return { sessionId };
   }
 

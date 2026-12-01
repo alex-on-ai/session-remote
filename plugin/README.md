@@ -42,6 +42,8 @@ On a Mac with the Claude desktop app, a session you start from the watch appears
 
 `/session-remote:voice on` adds a record button to the watch: tap, speak for up to a minute, tap again, and the text is sent as your message. The recording goes to your computer end to end encrypted, is turned into text there by a speech-to-text program you already have (`mlx-whisper` on an Apple silicon Mac, or `openai-whisper`; both need `ffmpeg`), and is deleted right after. Nothing is sent to a speech service. Without one of those programs the watch keeps its normal keyboard and dictation.
 
+To keep the wait short, the computer gets ready while you are still talking: when a recording begins it loads the speech model (and keeps it loaded for ten minutes; the default model takes about 2.5 GB of memory meanwhile), and for a new session it starts Claude Code in that folder. Claude Code is sent nothing until your words arrive, and is stopped after two minutes if none do.
+
 ## Several computers, one watch
 
 Install the plugin on each computer and pair each one with its own code (watch: Settings, Add computer). The watch shows every computer's sessions in one list, alerts for all of them, and names the computer next to each session. `/session-remote:name <text>` changes the name a computer has on the watch; by default it is the computer's own name.

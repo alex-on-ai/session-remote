@@ -44,6 +44,8 @@ function contents() {
     const vars = Object.entries(env).map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`).join('\n');
     // KeepAlive restarts it after a crash; StartInterval starts it again if it stepped aside for
     // another agent that has since gone.
+    // Interactive: the agent starts Claude Code and the speech model for someone who is waiting at
+    // their watch. As a background job, all of that ran throttled and several times slower.
     return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -55,7 +57,7 @@ ${vars}
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>StartInterval</key><integer>300</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 `;
   }

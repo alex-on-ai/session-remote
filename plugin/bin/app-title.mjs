@@ -15,8 +15,6 @@ function sessionsRoot() {
   return path.join(process.env.XDG_CONFIG_HOME ?? path.join(home, '.config'), 'Claude', 'claude-code-sessions');
 }
 
-// Names the app gives a session before it has a real one.
-const PLACEHOLDER = /^(Local session \(from a project\)|Remote Control session\b.*)$/;
 const HEAD = 512; // the session id sits in the first bytes of each file
 const LIMIT = 4_000_000;
 const NEWEST = 40;
@@ -61,7 +59,7 @@ export function appTitle(sessionId, root = sessionsRoot()) {
       const title = JSON.parse(fs.readFileSync(file, 'utf8')).title;
       if (typeof title !== 'string') return undefined;
       const clean = title.replace(/\s+/g, ' ').trim();
-      return clean && !PLACEHOLDER.test(clean) ? clean.slice(0, 200) : undefined;
+      return clean ? clean.slice(0, 200) : undefined;
     }
   } catch {
     /* no title */

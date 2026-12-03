@@ -74,9 +74,19 @@ const dirsFile = path.join(HOME, 'dirs.json');
  * before its prompt exists (`text: null`, while the person is still talking to the watch) and be
  * handed the prompt with `send` once it does: it is up and waiting instead of starting then.
  */
-function launchClaude({ sessionId, dir, text = null, resume }) {
+function launchClaude({ sessionId, dir, text = null, resume, name = null }) {
   const bin = typeof settings.claude === 'string' && settings.claude ? settings.claude : 'claude';
   const flags = ['-p', resume ? '--resume' : '--session-id', sessionId, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+  // Named after its first message, so the session carries that name wherever it is listed later.
+  if (!resume && text !== null && name) flags.push('--name', String(name).slice(0, 80));
+  // For looking into a slow start: `"debug": true` in settings.json keeps Claude Code's own debug log of each run.
+  if (settings.debug === true) {
+    const dir = path.join(HOME, 'claude-debug');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    flags.push('--debug-file', path.join(dir, `${sessionId}-${Date.now()}.log`));
+  }
+  const spawnedAt = Date.now();
+  let up = false;
   // Hooks in that session run `node`; make sure the one running this agent is found.
   const PATH = [path.dirname(fs.realpathSync(process.execPath)), process.env.PATH].filter(Boolean).join(path.delimiter);
   const opts = { cwd: dir, env: { ...process.env, PATH }, stdio: ['pipe', 'pipe', 'ignore'] };
@@ -106,6 +116,10 @@ function launchClaude({ sessionId, dir, text = null, resume }) {
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
+      if (!up) {
+        up = true;
+        log(`Claude Code answered ${Date.now() - spawnedAt} ms after it was started (${sessionId})`);
+      }
       if (!line.includes('"result"')) continue;
       try {
         const msg = JSON.parse(line);
@@ -211,7 +225,10 @@ const server = createServer({
   bridgeKey: loadBridgeKey(HOME),
   info: {
     authMode: 'none',
-    name: computerName(settings.name, hostName()),
+    // Asked for each time: at login the system may not know the computer's name yet.
+    get name() {
+      return computerName(settings.name, hostName());
+    },
     quickReplies: cleanQuickReplies(settings.quickReplies),
     capabilities: { ...HookSessionManager.capabilities, start: startFromWatch, push: Boolean(transport) },
   },

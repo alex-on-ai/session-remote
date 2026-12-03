@@ -12,8 +12,31 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { HttpError, briefTool, clip, truncateSummary, DEFAULT_CONFIRM_PATTERN } from './core.js';
 
-/** A prompt that opens with an app-generated tag: `<wake …>` or any hyphenated tag such as `<task-notification>`. */
-const APP_MESSAGE = /^<(wake|[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)[\s>/]/;
+/**
+ * A prompt that opens with an app-generated tag: `<wake …>`, `<relay …>` or any hyphenated tag such
+ * as `<task-notification>`. Attached files (`@"/path/x.png"`) may come before the tag.
+ */
+const APP_TAG = /^<(wake|relay|[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+)[\s>/]/;
+const LEADING_FILES = /^(?:@"[^"]*"\s*|@'[^']*'\s*)+/;
+/** @returns {'wake' | 'app' | null} what kind of app-written prompt this is; null for one a person wrote */
+export function appMessage(text) {
+  const tag = APP_TAG.exec(String(text ?? '').trimStart().replace(LEADING_FILES, ''))?.[1];
+  return tag ? (tag === 'wake' ? 'wake' : 'app') : null;
+}
+
+/** Names the desktop app gives a session before it has a real one: better than nothing, worse than any other. */
+const PLACEHOLDER_TITLE = /^(Local session \(from a project\)|Remote Control session\b.*)$/;
+
+/** The question a finished turn left for its owner, as the hook read it; null when there is none. */
+function cleanAsk(ask) {
+  const question = typeof ask?.question === 'string' ? clip(ask.question.replace(/\s+/g, ' ').trim(), 200) : '';
+  if (!question) return null;
+  const options = (Array.isArray(ask.options) ? ask.options : [])
+    .filter((o) => typeof o === 'string' && o.trim())
+    .map((o) => clip(o.trim(), 40))
+    .slice(0, 4);
+  return { question, options };
+}
 
 /**
  * A short, readable title from a typed prompt: attached-file references (`@"/path/x.png"`, `@src/a.js`),
@@ -49,7 +72,12 @@ export class HookSessionManager {
     this.config = {
       /** Give up waiting for the watch shortly before Claude Code's own 10-minute hook limit. */
       permissionWaitMs: 9 * 60 * 1000,
+      /** A session that no longer listens (its wake hook is gone) is dropped after this long without a sign of life. */
       staleSessionMs: 12 * 60 * 60 * 1000,
+      /** Nothing is kept longer than this, and nothing older is restored. */
+      maxSessionAgeMs: 30 * 24 * 60 * 60 * 1000,
+      /** After a restart, the wake hooks of open sessions need a moment to find the new agent. */
+      settleMs: 90_000,
       maxKnownDirs: 30,
       maxLaunched: 3,
       handoverWaitMs: 15_000,
@@ -74,6 +102,7 @@ export class HookSessionManager {
     this.onChange = onChange;
     /** Moves a finished watch-started session into the desktop app, so it is listed there too. Resolves true when the app took it. */
     this.handover = handover;
+    this.bootAt = this.now();
     this.#restore(saved);
   }
 
@@ -88,9 +117,11 @@ export class HookSessionManager {
   #restore(saved) {
     for (const s of Array.isArray(saved?.runs) ? saved.runs : []) {
       if (!s || typeof s.sessionId !== 'string' || !Array.isArray(s.messages)) continue;
-      if (this.now() - (s.seenAt ?? 0) > this.config.staleSessionMs) continue;
+      if (this.now() - (s.seenAt ?? 0) > this.config.maxSessionAgeMs) continue;
       // Whatever was running or waiting for an answer then is not known to be now.
-      this.runs.set(s.sessionId, { ...s, status: 'idle', turn: null });
+      // Older versions recorded some app-written prompts as if the person had typed them.
+      const messages = s.messages.filter((m) => !(m?.role === 'user' && appMessage(m.text)));
+      this.runs.set(s.sessionId, { ...s, messages, status: 'idle', turn: null });
     }
     if (this.launcher) for (const id of saved?.owned ?? []) if (this.runs.has(id)) this.owned.set(id, null);
   }
@@ -142,6 +173,11 @@ export class HookSessionManager {
   #appTitle(s, input) {
     const title = typeof input.session_title === 'string' ? clip(input.session_title.replace(/\s+/g, ' ').trim(), 80) : '';
     if (!title || this.owned.has(s.sessionId)) return;
+    if (PLACEHOLDER_TITLE.test(title)) {
+      // What the app itself shows for this session until it has a name: the watch shows the same.
+      if (!s.titled) s.title = title;
+      return;
+    }
     s.title = title;
     s.titled = true;
   }
@@ -227,10 +263,12 @@ export class HookSessionManager {
         const text = String(input.prompt ?? '').trim();
         // The host app also submits its own messages as prompts (`<wake reason="mention" …>`,
         // `<task-notification>`, …). Those are not something the person typed: never show them.
-        const app = APP_MESSAGE.test(text);
+        const kind = appMessage(text);
+        const app = kind !== null;
         // Who began this turn decides whether its end is worth an alert: the person, or the app itself
         // (a `<wake>` from a channel is the app talking to a background session).
-        s.turn = !app ? 'user' : /^<wake[\s>]/.test(text) ? 'wake' : 'app';
+        s.turn = kind ?? 'user';
+        s.ask = null;
         this.#appTitle(s, input);
         if (text && !app) {
           const title = titleFrom(text);
@@ -265,8 +303,9 @@ export class HookSessionManager {
         // A turn the app began is announced only when it ends with something to read, and a channel
         // wake never is: those sessions answer through tools, all day, with nobody waiting.
         const silent = turn === 'wake' || (turn === 'app' && !full);
+        s.ask = cleanAsk(input.session_ask);
         if (full || !silent) {
-          s.last = { summary: truncateSummary(full) || 'Finished.', full: clip(full, 6000), isError: false, at: this.now() };
+          s.last = { summary: truncateSummary(full) || 'Finished.', full: clip(full, 6000), isError: false, at: this.now(), ...(s.ask ? { ask: s.ask } : {}) };
         }
         // `remote`: the watch asked for this turn, so its owner is waiting for the answer there.
         if (!silent) this.emit(s.sessionId, 'reply', s.remote ? { ...s.last, remote: true } : s.last);
@@ -376,26 +415,53 @@ export class HookSessionManager {
     const s = this.runs.get(id);
     if (!s) throw new HttpError(404, 'session_not_found');
     if (s.status !== 'idle') throw new HttpError(409, 'session_busy');
-    if (s.handing) await s.handing;
-    let waker = this.wakers.get(id);
-    if (!waker && s.handed && !this.owned.has(id)) waker = await this.#awaitWaker(id, this.config.handoverWaitMs);
+    const waker = this.wakers.get(id);
     const resumable = Boolean(this.launcher) && this.owned.has(id);
-    if (!waker && !resumable) throw new HttpError(409, 'session_not_listening');
+    // On its way into the desktop app after a reply: it listens there in a moment.
+    const arriving = Boolean(s.handing) || (s.handed && !this.owned.has(id) && this.now() - (s.handedAt ?? 0) < this.config.handoverWaitMs);
+    if (!waker && !resumable && !arriving) throw new HttpError(409, 'session_not_listening');
     const clean = text.trim().slice(0, 8000);
-    const closing = !waker && this.owned.get(id); // it has replied; its process is still on the way out
-    if (!waker && !closing) this.#checkRoom();
+    const closing = !waker && !arriving && this.owned.get(id); // it has replied; its process is still on the way out
+    if (!waker && !arriving && !closing) this.#checkRoom();
     this.#rollLast(s);
     this.#remember(s, 'user', clean);
     s.turn = 'user';
     s.remote = true;
+    s.ask = null;
     this.#setStatus(s, 'running');
     if (waker) waker(clean);
     else if (closing) s.queued = clean;
-    else this.#launch(s, clean, true);
+    else if (arriving) {
+      // Answer the watch now and deliver when the app has the session: the move takes seconds.
+      this.emit(id, 'text', { text: 'Opening the session in the Claude app…' });
+      void this.#deliverLate(s, clean);
+    } else this.#launch(s, clean, true);
     return { sessionId: id };
   }
 
-  // ---- sessions started from the watch (only with a launcher) ---------------
+  /** Hand a prompt to a session that is being moved into the desktop app, once it listens there. */
+  async #deliverLate(s, text) {
+    const id = s.sessionId;
+    if (s.handing) await s.handing;
+    let waker = this.wakers.get(id);
+    if (!waker && s.handed && !this.owned.has(id)) waker = await this.#awaitWaker(id, this.config.handoverWaitMs);
+    if (this.runs.get(id) !== s || s.status !== 'running') return; // closed, or answered some other way
+    if (waker) return waker(text);
+    // The app did not take it: it is still a background session, so run the turn here.
+    if (this.launcher && this.owned.has(id) && !this.owned.get(id)) {
+      try {
+        this.#checkRoom();
+        return this.#launch(s, text, true);
+      } catch {
+        /* no room: reported below */
+      }
+    }
+    const summary = 'This session is not listening on the computer right now. Open it there and send the message again.';
+    s.turn = null;
+    s.last = { summary, full: summary, isError: true, at: this.now() };
+    this.emit(id, 'reply', s.last);
+    this.#setStatus(s, 'idle');
+  }
 
   #checkRoom() {
     const running = [...this.owned.values()].filter(Boolean).length + (this.prepared ? 1 : 0);
@@ -408,7 +474,7 @@ export class HookSessionManager {
     let proc;
     try {
       if (ready) ready.send(text);
-      proc = ready ?? this.launcher({ sessionId: s.sessionId, dir: s.dir, text, resume });
+      proc = ready ?? this.launcher({ sessionId: s.sessionId, dir: s.dir, text, resume, name: s.title });
     } catch {
       proc = { kill() {}, exited: Promise.resolve({ code: -1 }) };
     }
@@ -458,7 +524,7 @@ export class HookSessionManager {
     if (!this.handover || s.handing) return;
     const id = s.sessionId;
     s.handing = Promise.resolve()
-      .then(() => this.handover({ sessionId: id, dir: s.dir }))
+      .then(() => this.handover({ sessionId: id, dir: s.dir, name: s.title }))
       .catch(() => false)
       .then((ok) => {
         s.handing = null;
@@ -466,6 +532,7 @@ export class HookSessionManager {
         if (!ok || this.owned.get(id) !== null) return false;
         this.owned.delete(id);
         s.handed = true;
+        s.handedAt = this.now();
         this.onChange?.();
         return true;
       });
@@ -583,7 +650,10 @@ export class HookSessionManager {
   #prune() {
     for (const [id, s] of this.runs) {
       if (this.owned.get(id)) continue; // still running
-      if (this.now() - s.seenAt > this.config.staleSessionMs) {
+      // A session whose wake hook is still waiting is open in Claude Code, however long it has been quiet.
+      const quiet = this.now() - s.seenAt;
+      if (quiet <= this.config.maxSessionAgeMs && (this.wakers.has(id) || this.now() - this.bootAt < this.config.settleMs)) continue;
+      if (quiet > this.config.staleSessionMs) {
         this.runs.delete(id);
         this.owned.delete(id);
         this.wakers.get(id)?.(null);
@@ -596,6 +666,8 @@ export class HookSessionManager {
       id: s.sessionId, title: s.title, dir: s.dir,
       project: s.dir ? path.basename(s.dir) : 'unknown', branch: null,
       lastModified: s.seenAt, status: s.status,
+      // The turn ended with a question for the owner: the app marks such a session as waiting for them.
+      ...(s.ask && s.status === 'idle' ? { ask: s.ask } : {}),
     };
   }
 

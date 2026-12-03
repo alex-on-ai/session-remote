@@ -9,11 +9,8 @@ import { appTitle } from './app-title.mjs';
 import { ensureAgent, isPaired, local, readSettings } from './common.mjs';
 import { refreshService } from './service.mjs';
 
-/**
- * The name the host app gave this session, read from the end of its transcript file. The format is
- * not documented, so this is best effort: no name simply means the watch shows the first prompt.
- */
-function sessionTitle(file) {
+/** The last part of a session's transcript file, as lines (newest last). Empty on any trouble. */
+function transcriptTail(file) {
   try {
     const size = fs.statSync(file).size;
     const len = Math.min(size, 262_144);
@@ -21,7 +18,18 @@ function sessionTitle(file) {
     const fd = fs.openSync(file, 'r');
     fs.readSync(fd, buf, 0, len, size - len);
     fs.closeSync(fd);
-    const lines = buf.toString('utf8').split('\n');
+    return buf.toString('utf8').split('\n');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The name the host app gave this session, read from the end of its transcript file. The format is
+ * not documented, so this is best effort: no name simply means the watch shows the first prompt.
+ */
+function sessionTitle(lines) {
+  try {
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].includes('"custom-title"')) continue;
       const title = JSON.parse(lines[i]).customTitle;
@@ -33,7 +41,47 @@ function sessionTitle(file) {
   return undefined;
 }
 
+/**
+ * The question the desktop app leaves under a finished turn ("Fix them now?" with its answer
+ * buttons): the app then marks the session as waiting for its owner. It is written by the app's
+ * own wrap-up tool, so it is read from the turn that just ended in the transcript. Best effort:
+ * no question simply means the watch shows the session as idle.
+ * @returns {{question: string, options: string[], blocked: boolean} | undefined}
+ */
+function sessionAsk(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const isUser = line.includes('"type":"user"');
+    if (!isUser && !line.includes('wrap_up') && !line.includes(WATCH_LINE)) continue;
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = row?.message?.content;
+    // The prompt that began this turn: anything before it belongs to an earlier one.
+    if (row.type === 'user' && !row.isSidechain && (typeof content === 'string' || (Array.isArray(content) && content.some((c) => c?.type === 'text')))) return undefined;
+    // So does a message that came from the watch: it arrives as a hook notice, not as a typed prompt.
+    if (row.type !== 'assistant' && line.includes(WATCH_LINE)) return undefined;
+    if (row.type !== 'assistant' || row.isSidechain || !Array.isArray(content)) continue;
+    for (const c of content) {
+      if (c?.type !== 'tool_use' || !/(^|_)wrap_up$/.test(String(c.name))) continue;
+      const question = typeof c.input?.ask === 'string' ? c.input.ask.trim() : '';
+      if (!question) return undefined;
+      const options = (Array.isArray(c.input.actions) ? c.input.actions : [])
+        .filter((a) => a && typeof a.label === 'string' && a.label.trim() && !a.action)
+        .map((a) => a.label.trim().slice(0, 40))
+        .slice(0, 4);
+      return { question: question.slice(0, 200), options, blocked: c.input.blocked === true };
+    }
+  }
+  return undefined;
+}
+
 const mode = process.argv[2] ?? 'event';
+// How long an idle session keeps listening for the watch: just under the hook's own limit in hooks.json.
+const WAKE_WAIT_MS = 2_000_000_000;
 
 // The line a watch message starts with, and what the session is told about it when it starts.
 // Without this a careful model can take a message that arrives through a hook for something the
@@ -71,7 +119,7 @@ try {
       const agent = await ensureAgent();
       if (!agent) process.exit(0);
       const started = Date.now();
-      out = await local(agent, 'wake', { session_id: input.session_id }, 43_000_000);
+      out = await local(agent, 'wake', { session_id: input.session_id }, WAKE_WAIT_MS);
       if (!out && Date.now() - started > 60_000) tries = 0; // it listened for a while: not a failing loop
     }
     if (out?.prompt) {
@@ -89,7 +137,9 @@ try {
   const wait = event === 'PermissionRequest' ? 580_000 : 3_000;
   if ((event === 'UserPromptSubmit' || event === 'Stop') && typeof input.transcript_path === 'string') {
     // Sessions the desktop app starts on its own (a project's thread) are named only in the app.
-    input.session_title = sessionTitle(input.transcript_path) ?? appTitle(input.session_id);
+    const lines = transcriptTail(input.transcript_path);
+    input.session_title = sessionTitle(lines) ?? appTitle(input.session_id);
+    if (event === 'Stop') input.session_ask = sessionAsk(lines);
   }
   const out = await local(agent, 'hook', input, wait);
   if (out?.hookSpecificOutput) process.stdout.write(JSON.stringify(out));

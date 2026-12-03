@@ -19,6 +19,7 @@ import { connectRelay, loadRelayCredentials } from '../lib/relay-client.js';
 import { createServer } from '../lib/server.js';
 import { makeTranscriber } from '../lib/transcribe.js';
 import { HOME, agentFile, hostName, reachAgent, readJson, readSettings } from './common.mjs';
+import { historyDirs, mergeDirs } from './history-dirs.mjs';
 
 const IDLE_EXIT_MS = Number(process.env.SESSION_REMOTE_IDLE_EXIT_MS ?? 10 * 60 * 1000);
 fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -193,7 +194,8 @@ const manager = new HookSessionManager({
   },
   launcher: startFromWatch ? launchClaude : null,
   handover: startFromWatch && showInApp ? handOver : null,
-  dirs: readJson(dirsFile) ?? {},
+  // Also folders from Claude Code's own history, so a new install has somewhere to start a session.
+  dirs: mergeDirs(readJson(dirsFile), startFromWatch ? historyDirs() : {}),
   saveDirs: (dirs) => fs.writeFileSync(dirsFile, JSON.stringify(dirs), { mode: 0o600 }),
 });
 const relay = loadRelayCredentials(HOME);
